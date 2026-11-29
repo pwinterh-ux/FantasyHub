@@ -1,7 +1,8 @@
 # models.py
 from flask_login import UserMixin
+from sqlalchemy.dialects.mysql import DATETIME
 from app import db, bcrypt  # created in app.py
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 
 # ----- User -----------------------------------------------------------------
@@ -598,3 +599,92 @@ class DynastyRankMapOverride(db.Model):
 
     def __repr__(self) -> str:
         return f"<DynastyRankMapOverride {self.source} {self.position} {self.source_name_norm} -> {self.mapped_mfl_id}>"
+
+
+# MySQL's default DATETIME precision is seconds. Sync ordering uses microseconds.
+_performance_timestamp = db.DateTime().with_variant(DATETIME(fsp=6), "mysql", "mariadb")
+
+
+class LeaguePerformancePreference(db.Model):
+    """One season of performance history for a user's connected league."""
+
+    __tablename__ = "league_performance_preferences"
+    __table_args__ = (
+        db.UniqueConstraint("mfl_league_id", "season", name="uq_performance_mfl_season"),
+        db.UniqueConstraint("sleeper_league_id", "season", name="uq_performance_sleeper_season"),
+        db.CheckConstraint(
+            "(mfl_league_id IS NULL) <> (sleeper_league_id IS NULL)", name="ck_performance_one_league"
+        ),
+        db.CheckConstraint("strategy IN ('neutral', 'contending', 'tanking')", name="ck_performance_strategy"),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    mfl_league_id = db.Column(db.Integer, db.ForeignKey("leagues.id", ondelete="CASCADE"))
+    sleeper_league_id = db.Column(db.Integer, db.ForeignKey("sleeper_leagues.id", ondelete="CASCADE"))
+    season = db.Column(db.Integer, nullable=False)
+    strategy = db.Column(db.String(12), nullable=False, default="neutral", server_default="neutral")
+    updated_at = db.Column(_performance_timestamp, nullable=False, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
+    team_id = db.Column(db.String(50))
+    last_success_at = db.Column(_performance_timestamp)
+    last_attempt_at = db.Column(_performance_timestamp)
+    last_error = db.Column(db.String(180))
+    provider_settings = db.Column(db.JSON)
+
+
+class PerformanceSeason(db.Model):
+    __tablename__ = "performance_seasons"
+
+    season = db.Column(db.Integer, primary_key=True)
+    completed_week = db.Column(db.Integer, nullable=False)
+    checked_at = db.Column(_performance_timestamp, nullable=False, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
+
+
+class PerformanceWeek(db.Model):
+    __tablename__ = "performance_weeks"
+    __table_args__ = (db.CheckConstraint("week > 0", name="ck_performance_nfl_week"),)
+
+    preference_id = db.Column(
+        db.Integer, db.ForeignKey("league_performance_preferences.id", ondelete="CASCADE"), primary_key=True
+    )
+    week = db.Column(db.Integer, primary_key=True)
+    status = db.Column(db.String(16), nullable=False)
+    note = db.Column(db.String(180))
+    scores_complete = db.Column(db.Boolean, nullable=False, default=False)
+    league_size = db.Column(db.Integer, nullable=False)
+    synced_at = db.Column(_performance_timestamp)
+    attempted_at = db.Column(_performance_timestamp, nullable=False)
+
+
+class WeeklyTeamScore(db.Model):
+    __tablename__ = "weekly_team_scores"
+    __table_args__ = (
+        db.ForeignKeyConstraint(
+            ["preference_id", "week"], ["performance_weeks.preference_id", "performance_weeks.week"],
+            ondelete="CASCADE",
+        ),
+    )
+
+    preference_id = db.Column(db.Integer, primary_key=True)
+    week = db.Column(db.Integer, primary_key=True)
+    external_team_id = db.Column(db.String(50), primary_key=True)
+    points = db.Column(db.Numeric(24, 10), nullable=False)
+    optimal_points = db.Column(db.Numeric(24, 10))
+
+
+class WeeklyMatchupResult(db.Model):
+    __tablename__ = "weekly_matchup_results"
+    __table_args__ = (
+        db.ForeignKeyConstraint(
+            ["preference_id", "week"], ["performance_weeks.preference_id", "performance_weeks.week"],
+            ondelete="CASCADE",
+        ),
+        db.CheckConstraint("result IN ('W', 'L', 'T')", name="ck_performance_wlt"),
+    )
+
+    preference_id = db.Column(db.Integer, primary_key=True)
+    week = db.Column(db.Integer, primary_key=True)
+    matchup_key = db.Column(db.String(130), primary_key=True)
+    external_team_id = db.Column(db.String(50), nullable=False)
+    opponent_team_id = db.Column(db.String(50))
+    matchup_type = db.Column(db.String(16), nullable=False)
+    result = db.Column(db.String(1), nullable=False)

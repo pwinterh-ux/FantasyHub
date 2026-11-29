@@ -169,6 +169,7 @@ def create_app():
     from sos import sos_bp
     from tools.routes import bp as tools_bp   # <-- NEW: Tools hub
     from waivers import waivers_bp
+    from performance import performance_bp
 
     app.register_blueprint(offers_bp)
     app.register_blueprint(mfl_bp)
@@ -185,6 +186,7 @@ def create_app():
     app.register_blueprint(sos_bp)
     app.register_blueprint(tools_bp)  # <-- NEW: mounted at /tools
     app.register_blueprint(waivers_bp)
+    app.register_blueprint(performance_bp)
 
     # ----- Routes -----
     @app.route("/")

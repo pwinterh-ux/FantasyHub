@@ -1,0 +1,154 @@
+{% extends "base.html" %}
+{% macro pct(rate) %}{{ '%.1f%%'|format(rate * 100) if rate is not none else '—' }}{% endmacro %}
+{% macro record(row) %}{{ row.label if row.games else '—' }}{% endmacro %}
+{% macro sort_head(label, key) %}<th scope="col" data-column="{{ key }}"><button type="button" data-sort="{{ key }}">{{ label }} <span aria-hidden="true">↕</span></button></th>{% endmacro %}
+{% block content %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/performance.css') }}">
+<script src="{{ url_for('static', filename='js/performance.js') }}" defer></script>
+<section class="performance" id="performance" data-refresh-url="{{ url_for('performance.start_refresh') }}" data-csrf="{{ token }}">
+  <header class="perf-heading">
+    <div>
+      <h1>Performance</h1>
+      <p>{{ season }} season{% if selected %} · Week {{ selected }}{% else %} · Season to date{% endif %}</p>
+    </div>
+    {% if has_connections %}
+    <div class="perf-refresh">
+      <button class="btn" id="perf-refresh" type="button">{{ 'Refresh Results' if latest else 'Initialize Results' }}</button>
+      <div>Last successful sync {% if latest %}<time data-sync-time datetime="{{ latest.isoformat() }}Z">{{ latest.strftime('%b %d, %H:%M UTC') }}</time>{% else %}—{% endif %}</div>
+    </div>
+    {% endif %}
+  </header>
+  <div id="perf-progress" class="perf-progress" hidden>
+    <p id="perf-progress-text" role="status"></p>
+    <progress aria-label="Results refresh progress"></progress>
+  </div>
+  {% if not has_connections %}
+  <div class="tile pad"><h2>Connect a league to get started</h2><p>Import weekly results from your MFL and Sleeper leagues.</p><a class="btn" href="{{ url_for('link_providers') }}">Connect a league</a></div>
+  {% else %}
+  <form class="tile perf-filters" method="get" action="{{ url_for('performance.index') }}">
+    <div class="perf-filter"><label for="perf-platform">Platform</label><select id="perf-platform" name="platform">
+      {% for key, label in [('all','All platforms'), ('mfl','MFL'), ('sleeper','Sleeper')] %}<option value="{{ key }}" {% if platform == key %}selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select></div>
+    <div class="perf-filter"><label for="perf-strategy-filter">Strategy</label><select id="perf-strategy-filter" name="strategy">
+      <option value="all">All strategies</option>
+      {% for key in strategies %}<option value="{{ key }}" {% if strategy == key %}selected{% endif %}>{{ key|capitalize }}</option>{% endfor %}
+    </select></div>
+    <div class="perf-filter"><label for="perf-week">Week</label><select id="perf-week" name="week">
+      <option value="all">Season to date</option>
+      {% for week in weeks %}<option value="{{ week }}" {% if selected == week %}selected{% endif %}>Week {{ week }}</option>{% endfor %}
+    </select></div>
+    <button class="btn-ghost" type="submit">Apply filters</button>
+  </form>
+  {% if not rows %}
+  <div class="tile pad"><p>No connected leagues match these filters. <a href="{{ url_for('performance.index') }}">Clear filters</a></p></div>
+  {% else %}
+  {% if not latest %}<p class="tile perf-notice">Initialize Results imports your finalized matchups from Week 1. You can leave and resume with the same button.</p>{% endif %}
+  {% if not configured %}<p class="tile perf-notice">Set a league to Contending or Tanking to see strategy-adjusted results.</p>{% endif %}
+  {% set complete_count = weekly|sum(attribute='ready') %}
+  {% if weekly and complete_count < rows|length * weekly|length %}
+  <p class="tile perf-notice" role="status">Coverage · {{ complete_count }} of {{ rows|length * weekly|length }} league-weeks verified. Records use available finalized games.</p>
+  {% endif %}
+  <section class="perf-kpis" aria-label="Portfolio summary">
+    {% for label, value in [
+      ('Actual record', record(totals.actual)), ('Actual win %', pct(totals.actual.rate)),
+      ('Strategy record', record(totals.strategic)), ('Strategy success %', pct(totals.strategic.rate)),
+      ('Contender win %', pct(totals.contender.rate)), ('Tanking loss %', pct(totals.tanking.rate))] %}
+    <div class="tile perf-kpi"><span>{{ label }}</span><strong>{{ value }}</strong>{% if loop.index == 1 %}<small>{{ totals.actual.games }} completed games</small>{% elif loop.index == 3 %}<small>{{ totals.strategic.games }} strategy games</small>{% endif %}</div>
+    {% endfor %}
+  </section>
+  <ul class="perf-highlights" aria-label="Portfolio highlights">
+    <li>{{ configured }} configured · {{ rows|length - configured }} neutral</li>
+    {% if best_actual %}<li>Best actual · W{{ best_actual.week }} ({{ pct(best_actual.totals.actual.rate) }})</li>{% endif %}
+    {% if best_strategy %}<li>Best strategy · W{{ best_strategy.week }} ({{ pct(best_strategy.totals.strategic.rate) }})</li>{% endif %}
+    {% if configured and weeks %}<li>Perfect strategy weeks · {{ perfect|length }}{% if perfect %} (W{{ perfect|join(', W') }}){% endif %}</li>{% endif %}
+  </ul>
+  <section class="tile perf-panel" aria-labelledby="perf-matrix-heading">
+    <div class="perf-panel-heading">
+      <h2 id="perf-matrix-heading">League results</h2>
+      {% if weeks %}<button class="btn-ghost" id="perf-mode" type="button" aria-pressed="false">Strategy Results</button>{% endif %}
+    </div>
+    {% if weeks %}<p class="perf-legend" id="perf-legend">Actual colors. Green = win, red = loss, gray = tie. BYE = no contest, — = awaiting results, ! = limited coverage.</p>{% endif %}
+    <div class="perf-scroll" tabindex="0" role="region" aria-label="League performance matrix">
+      <table class="perf-table" id="perf-matrix">
+        <thead><tr>
+          {{ sort_head('League', 'name') }}<th scope="col">Platform</th><th scope="col">Strategy</th>
+          {% for week in visible %}<th scope="col">W{{ week }}</th>{% endfor %}
+          {{ sort_head('Actual record', 'record') }}{{ sort_head('Actual win %', 'actual') }}
+          {{ sort_head('Strategy success %', 'strategy') }}{{ sort_head('All-play %', 'allplay') }}
+          {{ sort_head('Schedule luck', 'luck') }}{{ sort_head('Strategy luck', 'strategyLuck') }}
+        </tr></thead>
+        <tbody>
+        {% for row in rows %}
+        {% set m = row.totals %}{% set lg = row.league %}
+        <tr data-name="{{ lg.name }}" data-record="{{ m.actual.wins if m.actual.games else '' }}" data-actual="{{ m.actual.rate if m.actual.rate is not none else '' }}"
+            data-strategy="{{ m.strategic.rate if m.strategic.rate is not none else '' }}" data-allplay="{{ m.all_play.rate if m.all_play.rate is not none else '' }}"
+            data-luck="{{ m.luck if m.luck is not none else '' }}" data-strategy-luck="{{ m.strategy_luck if m.strategy_luck is not none else '' }}">
+          <th scope="row" class="perf-league"><span>{{ lg.name }}</span>
+            {% if row.error %}<small class="perf-error">{{ row.error }}</small>{% elif not lg.team_id %}<small class="perf-error">Linked team unavailable</small>{% endif %}
+            {% if row.synced_at %}<small>Synced <time data-sync-time datetime="{{ row.synced_at.isoformat() }}Z">{{ row.synced_at.strftime('%b %d %H:%M UTC') }}</time></small>{% endif %}
+          </th>
+          <td>{{ 'MFL' if lg.platform == 'mfl' else 'Sleeper' }}</td>
+          <td><form class="perf-strategy" method="post" action="{{ url_for('performance.set_strategy', platform=lg.platform, league_id=lg.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ token }}"><input type="hidden" name="season" value="{{ season }}">
+            <input type="hidden" name="filter_platform" value="{{ platform }}"><input type="hidden" name="filter_strategy" value="{{ strategy }}"><input type="hidden" name="filter_week" value="{{ selected or 'all' }}">
+            <select name="strategy" aria-label="Strategy for {{ lg.name }}">
+              {% for key in strategies %}<option value="{{ key }}" {% if key == row.strategy %}selected{% endif %}>{{ key|capitalize }}</option>{% endfor %}
+            </select><noscript><button type="submit">Save</button></noscript>
+          </form></td>
+          {% for week in visible %}
+          {% set cell = row.cells[week] %}
+          <td>
+            {% if cell.status == 'pending' %}—{% else %}
+            <a class="perf-cell" data-detail href="{{ url_for('performance.detail', platform=lg.platform, league_id=lg.id, week=week) }}"
+                aria-label="{{ lg.name }}, week {{ week }}{% if cell.details %}, {{ cell.details|map(attribute='actual')|join('/') }}{% endif %} details" title="{{ cell.note or ('Week ' ~ week ~ ' details') }}">
+              {% for detail in cell.details %}{% if not loop.first %}/{% endif %}<span data-actual="{{ detail.actual }}" data-strategic="{{ detail.strategic or 'T' }}">{{ detail.actual }}</span>{% endfor %}
+              {% if cell.status == 'bye' %}BYE{% elif cell.status != 'ready' %}<sup>!</sup>{% endif %}
+            </a>
+            {% endif %}
+          </td>
+          {% endfor %}
+          <td>{{ record(m.actual) }}</td><td>{{ pct(m.actual.rate) }}</td><td>{{ pct(m.strategic.rate) }}</td>
+          <td title="{{ m.all_play.label if m.all_play.games else 'Scoring unavailable' }}">{{ pct(m.all_play.rate) }}</td>
+          <td title="{% if m.luck is not none %}{{ '%.2f'|format(m.expected) }} expected wins across {{ m.eligible.games }} eligible contests{% endif %}">{{ '%+.2f'|format(m.luck) if m.luck is not none else '—' }}</td>
+          <td title="{% if m.strategy_luck is not none %}{{ '%.2f'|format(m.strategic_expected) }} expected successes across {{ m.strategic_eligible.games }} eligible contests{% endif %}">{{ '%+.2f'|format(m.strategy_luck) if m.strategy_luck is not none else '—' }}</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+  {% if trend %}
+  <section class="tile perf-panel" aria-labelledby="perf-trend-heading">
+    <div class="perf-panel-heading"><h2 id="perf-trend-heading">Season trend</h2><div class="perf-chart-key"><span>Actual win %</span><span>Strategy success %</span></div></div>
+    <div class="perf-scroll" tabindex="0" role="region" aria-label="Weekly performance chart">
+      <div class="perf-chart" aria-hidden="true">
+        <div class="perf-axis"><span>100%</span><span>50%</span><span>0%</span></div>
+        <div class="perf-bars">
+        {% for item in trend %}
+        <div class="perf-bar-group{% if selected == item.week %} selected{% endif %}" title="Week {{ item.week }} · Actual {{ record(item.totals.actual) }}, {{ pct(item.totals.actual.rate) }} · Strategy {{ record(item.totals.strategic) }}, {{ pct(item.totals.strategic.rate) }} · {{ item.ready }}/{{ rows|length }} leagues verified">
+          <div class="perf-bar-pair">
+          {% for m in [item.totals.actual, item.totals.strategic] %}
+            <span{% if m.rate is not none %} class="perf-bar{% if (loop.first and not item.complete) or (not loop.first and not item.strategic_complete) %} partial{% endif %}" style="--height:{{ m.rate * 100 }}%"{% endif %}></span>
+          {% endfor %}
+          </div><span>W{{ item.week }}</span>
+        </div>
+        {% endfor %}
+        </div>
+      </div>
+    </div>
+    <h3>Weekly portfolio totals</h3>
+    <div class="perf-scroll" tabindex="0" role="region" aria-label="Weekly portfolio totals">
+      <table class="perf-table perf-totals"><thead><tr><th scope="col">Week</th><th scope="col">Actual record</th><th scope="col">Actual win %</th><th scope="col">Strategy record</th><th scope="col">Strategy success %</th><th scope="col">Coverage</th></tr></thead>
+      <tbody>{% for item in weekly %}<tr><th scope="row">W{{ item.week }}{% if item.perfect %}<span title="Perfect strategy week" aria-label="Perfect strategy week"> ✓</span>{% endif %}</th><td>{{ record(item.totals.actual) }}</td><td>{{ pct(item.totals.actual.rate) }}</td><td>{{ record(item.totals.strategic) }}</td><td>{{ pct(item.totals.strategic.rate) }}</td><td>{{ item.ready }}/{{ rows|length }} leagues{% if item.configured %} · {{ item.strategy_ready }}/{{ item.configured }} configured{% endif %}</td></tr>{% endfor %}</tbody></table>
+    </div>
+  </section>
+  {% endif %}
+  {% endif %}
+  {% endif %}
+  <noscript><p>Enable JavaScript to initialize or refresh results and change matrix colors.</p></noscript>
+  <dialog class="tile perf-dialog" id="perf-dialog" aria-label="Matchup details">
+    <form method="dialog"><button class="btn-ghost" aria-label="Close matchup details">Close</button></form>
+    <div id="perf-dialog-content"></div>
+  </dialog>
+</section>
+{% endblock %}

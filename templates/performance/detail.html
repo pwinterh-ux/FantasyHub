@@ -1,0 +1,19 @@
+{% set match_types = {'h2h': 'Head to head', 'median': 'League median', 'all_play': 'All-play contest', 'playoff': 'Playoff', 'consolation': 'Consolation', 'postseason': 'Postseason'} %}
+{% set outcomes = {'W': 'Win', 'L': 'Loss', 'T': 'Tie'} %}
+{% set strategy_outcomes = {'W': 'Success', 'L': 'Failure', 'T': 'Tie', none: 'Excluded (Neutral)'} %}
+{% macro points(score) %}{{ '{:.10f}'.format(score).rstrip('0').rstrip('.') if score is not none else '—' }}{% endmacro %}
+<h2>{{ league.name }} · Week {{ week }}</h2>
+<dl class="perf-detail-stats">
+  <div><dt>Strategy</dt><dd>{{ strategy|capitalize }}</dd></div>
+  <div><dt>Team score</dt><dd>{{ points(cell.team_points) }}</dd></div>
+  <div><dt>Scoring rank</dt><dd>{{ cell.rank ~ ' of ' ~ cell.league_size if cell.rank else '—' }}</dd></div>
+  {% if not cell.rank and cell.league_size %}<div><dt>League size</dt><dd>{{ cell.league_size }}</dd></div>{% endif %}
+  <div><dt>All-play record</dt><dd>{{ cell.totals.all_play.label if cell.totals.all_play.games else '—' }}</dd></div>
+</dl>
+{% if cell.note %}<p>{{ cell.note }}</p>{% endif %}
+{% if cell.details %}
+<div class="perf-scroll" tabindex="0" role="region" aria-label="Matchup outcomes">
+  <table class="perf-table"><thead><tr><th scope="col">Contest</th><th scope="col">Opponent</th><th scope="col">Opponent score</th><th scope="col">Margin</th><th scope="col">Actual</th><th scope="col">Strategy</th></tr></thead>
+  <tbody>{% for detail in cell.details %}<tr><th scope="row">{{ match_types[detail.kind] }}</th><td>{{ detail.opponent or '—' }}</td><td>{{ points(detail.opposing_points) }}</td><td>{{ points(detail.margin) }}</td><td>{{ outcomes[detail.actual] }}</td><td>{{ strategy_outcomes[detail.strategic] }}</td></tr>{% endfor %}</tbody></table>
+</div>
+{% elif not cell.note %}<p>No finalized matchup is available.</p>{% endif %}
