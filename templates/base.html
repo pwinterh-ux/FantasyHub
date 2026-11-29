@@ -232,6 +232,10 @@
 
           <li><a href="{{ url_for('live.live_index') }}" data-overlay-intent="live">Matchups</a></li>
 
+          {% if current_user.is_authenticated %}
+          <li><a href="{{ url_for('performance.index') }}"{% if request.blueprint == 'performance' %} aria-current="page"{% endif %}>Performance</a></li>
+          {% endif %}
+
           <!-- Tools hub replaces individual items -->
           <li>
             <a href="{{ url_for('tools.index') }}">Tools</a>

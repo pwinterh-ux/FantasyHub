@@ -86,6 +86,7 @@ def _log_http_safe(
     elapsed_ms: int,
     *,
     include_body: bool = True,
+    redact_query: bool = False,
     context: Optional[Dict[str, Any]] = None,
     started_at: Optional[datetime] = None,
 ) -> None:
@@ -102,12 +103,15 @@ def _log_http_safe(
             txt = resp.text or ""
             body_snippet = txt[:limit] + (f"... [truncated {len(txt) - limit} chars]" if len(txt) > limit else "")
 
+        request_url = getattr(resp.request, "url", "<unknown>")
+        if redact_query:
+            request_url = request_url.partition("?")[0]
         payload: Dict[str, Any] = {
             "label": label,
             "status": getattr(resp, "status_code", "?"),
             "elapsed_ms": elapsed_ms,
             "method": getattr(resp.request, "method", "?"),
-            "url": getattr(resp.request, "url", "<unknown>"),
+            "url": request_url,
             "response_bytes": len(getattr(resp, "content", b"")) if getattr(resp, "content", None) is not None else 0,
             "content_type": resp.headers.get("Content-Type"),
             "started_at": _iso_utc(started_at),
@@ -307,12 +311,23 @@ class MFLClient:
         cookie: str,
         *,
         context: Optional[Dict[str, Any]] = None,
+        bounded: bool = False,
     ) -> bytes:
         """Season schedule for the given league (TYPE=schedule)."""
         ctx = {"resource": "schedule", "league_id": str(league_id)}
         if context:
             ctx.update(context)
-        return self._export("schedule", params={"L": league_id}, cookie=cookie, context=ctx)
+        limits = {"retries": 1, "max_retry_after": 2, "private": True} if bounded else {}
+        return self._export(
+            "schedule", params={"L": league_id}, cookie=cookie, context=ctx, **limits,
+        )
+
+    def get_historical_weekly_results(self, league_id: str, cookie: str | None) -> bytes:
+        """Year-to-date finalized weekly exports used when schedule coverage is incomplete."""
+        return self._export(
+            "weeklyResults", params={"L": league_id, "W": "YTD", "MISSING_AS_BYE": "1"},
+            cookie=cookie, retries=1, max_retry_after=2, private=True,
+        )
 
     def get_future_picks(
         self,
@@ -960,6 +975,8 @@ class MFLClient:
         backoff_base: float = 0.75,
         *,
         context: Optional[Dict[str, Any]] = None,
+        max_retry_after: float | None = None,
+        private: bool = False,
     ) -> bytes:
         """
         Core GET wrapper with retry, logging, and cross-subdomain auth helpers.
@@ -990,7 +1007,8 @@ class MFLClient:
             attempt += 1
             start = time.time()
             started_at = datetime.now(timezone.utc)
-            resp = requests.get(url, params=merged_params, headers=headers, timeout=self.timeout)
+            options = {"allow_redirects": False} if private else {}
+            resp = requests.get(url, params=merged_params, headers=headers, timeout=self.timeout, **options)
             elapsed_ms = int((time.time() - start) * 1000)
 
             # Retry on transient statuses
@@ -1002,13 +1020,16 @@ class MFLClient:
                     f"GET export:{type_}",
                     resp,
                     elapsed_ms,
-                    include_body=True,
+                    include_body=not private,
+                    redact_query=private,
                     context=log_context,
                     started_at=started_at,
                 )
                 if resp.status_code == 429:
                     retry_after = self._retry_after_seconds(resp.headers.get("Retry-After"))
                     if retry_after is not None:
+                        if max_retry_after is not None and retry_after > max_retry_after:
+                            resp.raise_for_status()
                         time.sleep(retry_after)
                         continue
                 time.sleep(backoff_base * (2 ** (attempt - 1)))
@@ -1022,11 +1043,17 @@ class MFLClient:
                 f"GET export:{type_}",
                 resp,
                 elapsed_ms,
-                include_body=True,
+                include_body=not private,
+                redact_query=private,
                 context=log_context,
                 started_at=started_at,
             )
-            self._raise_for_status(resp)
+            if private:
+                resp.raise_for_status()
+                if 300 <= resp.status_code < 400:
+                    raise RuntimeError("MFL historical export redirected.")
+            else:
+                self._raise_for_status(resp)
 
             return resp.content
 

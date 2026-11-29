@@ -1,0 +1,10 @@
+{% extends 'base.html' %}
+{% block content %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/performance.css') }}">
+<div class="performance">
+  <section class="tile perf-panel">
+    <a href="{{ url_for('performance.index', week=week) }}">Back to Performance</a>
+    {% include 'performance/detail.html' %}
+  </section>
+</div>
+{% endblock %}

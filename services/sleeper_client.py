@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 import time
 from typing import Any
 
@@ -26,10 +27,15 @@ class SleeperUser:
 class SleeperClient:
     """Lightweight JSON client for Sleeper APIs."""
 
-    def __init__(self, base_url: str | None = None, session: requests.Session | None = None):
+    def __init__(
+        self, base_url: str | None = None, session: requests.Session | None = None, *,
+        timeout=DEFAULT_TIMEOUT, max_attempts=MAX_ATTEMPTS, precise_points=False,
+    ):
         self.base_url = base_url or DEFAULT_BASE_URL.rstrip("/")
         self.session = session or requests.Session()
-        self.timeout = DEFAULT_TIMEOUT
+        self.timeout = timeout
+        self.max_attempts = max_attempts
+        self.json_options = {"parse_float": Decimal} if precise_points else {}
         self._players_cache: dict[str, dict] | None = None
 
     # ------------------------------------------------------------------
@@ -50,7 +56,7 @@ class SleeperClient:
                     headers={"User-Agent": "FantasyHub SleeperClient"},
                 )
             except requests.RequestException:
-                if attempt >= MAX_ATTEMPTS:
+                if attempt >= self.max_attempts:
                     raise
                 time.sleep(min(delay, BACKOFF_CAP))
                 delay *= 2
@@ -63,10 +69,11 @@ class SleeperClient:
                     logger = None
                 if logger:
                     logger.info("Sleeper 429 on %s %s (attempt %s)", method, path, attempt)
-                time.sleep(min(delay, BACKOFF_CAP))
-                delay *= 2
-                if attempt >= MAX_ATTEMPTS:
+                if attempt < self.max_attempts or self.max_attempts == MAX_ATTEMPTS:
+                    time.sleep(min(delay, BACKOFF_CAP))
+                if attempt >= self.max_attempts:
                     resp.raise_for_status()
+                delay *= 2
                 continue
 
             try:
@@ -76,12 +83,12 @@ class SleeperClient:
                     payload = resp.json()
                 except ValueError:
                     raise
-                raise requests.HTTPError(str(payload)) from None
+                raise requests.HTTPError(str(payload), response=resp) from None
 
             if resp.headers.get("Content-Type", "").startswith("application/json"):
-                return resp.json()
+                return resp.json(**self.json_options)
             try:
-                return resp.json()  # some endpoints return text/plain JSON
+                return resp.json(**self.json_options)  # some endpoints return text/plain JSON
             except ValueError:
                 return resp.text
 
@@ -134,6 +141,13 @@ class SleeperClient:
     # ------------------------------------------------------------------
     # Matchups (live team totals)
     # ------------------------------------------------------------------
+    def get_nfl_season_state(self) -> dict:
+        return self._request("GET", "/state/nfl") or {}
+
+    def get_playoff_bracket(self, league_id: str, *, consolation: bool = False) -> list[dict]:
+        bracket = "losers_bracket" if consolation else "winners_bracket"
+        return self._request("GET", f"/league/{league_id}/{bracket}") or []
+
     def get_matchups(self, league_id: str, week: int) -> list[dict]:
         return self._request("GET", f"/league/{league_id}/matchups/{week}") or []
 
