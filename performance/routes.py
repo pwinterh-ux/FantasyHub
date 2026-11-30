@@ -181,17 +181,19 @@ def start_refresh():
     for league in leagues:
         url = url_for("performance.refresh_league", platform=league.platform, league_id=league.id)
         if league.platform == "mfl":
-            jobs.append({"url": url, "name": league.name, "week": None})
+            jobs.append({"url": url, "name": league.name, "key": f"{league.platform}-{league.id}", "week": None})
             continue
         pref = preferences.get((league.platform, league.id))
         key = pref.id if pref and pref.team_id == league.team_id else None
         settings = pref.provider_settings if key is not None else None
         missing = [week for week in range(1, completed + 1)
                    if sleeper_week_needs_refresh(states.get((key, week)), week, completed, settings)]
-        jobs.append({"url": url, "name": league.name, "week": None, "weeks": missing if league.team_id else []})
+        jobs.append({"url": url, "name": league.name, "key": f"{league.platform}-{league.id}",
+                     "week": None, "weeks": missing if league.team_id else []})
+    generation = token_hex(12)
     token = _signed_refresh().dumps({"user": user_id, "season": season, "completed": completed,
-                                    "generation": token_hex(12)})
-    return {"jobs": jobs, "refresh_token": token, "message": message}
+                                    "generation": generation})
+    return {"jobs": jobs, "refresh_token": token, "message": message, "generation": generation}
 
 
 @performance_bp.post("/refresh/<any(mfl,sleeper):platform>/<int:league_id>")

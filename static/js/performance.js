@@ -55,6 +55,7 @@
       progress.max = plan.jobs.reduce((count, job) => count + 1 + (job.weeks?.length || 0), 0);
       progress.value = 0;
       const failed = new Set();
+      const playoffLeagues = [];
       for (const job of plan.jobs) {
         for (const week of [null, ...(job.weeks || [])]) {
           statusText.textContent = `Refreshing ${job.name}${week ? ` · Week ${week}` : ''} (${progress.value + 1} of ${progress.max})…`;
@@ -62,6 +63,7 @@
           try {
             const result = await post(job.url, { refresh_token: plan.refresh_token, week });
             ok = result.ok;
+            if (ok && week === null) playoffLeagues.push(job.key);
           } catch {
             // Preserve completed requests and continue to the next independent league.
           }
@@ -78,7 +80,18 @@
       const notice = failed.size
         ? `Refresh finished with issues in ${failed.size} ${failed.size === 1 ? 'league' : 'leagues'}. Available results are shown below.`
         : 'Results refreshed.';
-      try { sessionStorage.setItem(noticeKey, [notice, plan.message].filter(Boolean).join(' ')); }
+      let playoffNotice;
+      if (playoffLeagues.length && window.RosterDashPlayoffs) {
+        try {
+          playoffNotice = await window.RosterDashPlayoffs.refresh(
+            { source: 'performance', leagues: playoffLeagues, performance_generation: plan.generation },
+            (message) => { statusText.textContent = message; },
+          );
+        } catch {
+          playoffNotice = 'Playoff odds could be refreshed from My Leagues.';
+        }
+      }
+      try { sessionStorage.setItem(noticeKey, [notice, plan.message, playoffNotice].filter(Boolean).join(' ')); }
       catch { /* Reload will display stored results. */ }
       window.location.reload();
     } catch (error) {

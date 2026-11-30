@@ -1,6 +1,10 @@
 {% extends "base.html" %}
 
+{% from "_playoff_projection.html" import details as playoff_details, label as playoff_label, percent as playoff_percent %}
+
 {% block content %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/playoff_projections.css') }}">
+<script defer src="{{ url_for('static', filename='js/playoff_projections.js') }}"></script>
 <style>
   /* Full-screen overlay (matches config look/feel) */
   #syncOverlay {
@@ -310,14 +314,41 @@
     </div>
     <div class="right">
       <a href="#" class="btn-ghost" id="refreshAssetsLink">Refresh Assets</a>
+      {% if playoff_summary.leagues %}
+        <button type="button" class="btn-ghost" id="playoff-refresh">Refresh Playoff Odds</button>
+      {% endif %}
       <a href="{{ url_for('mfl.mfl_config') }}" class="btn-ghost">Add/Delete Leagues</a>
     </div>
   </div>
 </div>
 
-<div class="tile pad dark" style="margin-top:8px;">
+<div class="tile pad dark" style="margin-top:8px;"
+     data-playoff-refresh-url="{{ url_for('leagues.start_playoff_refresh') }}" data-csrf="{{ playoff_csrf }}">
+  <div id="playoff-summary">
+    {% if projections and not playoff_summary.coverage %}
+      <p class="playoff-summary playoff-muted">Playoff projection coverage: 0 of {{ playoff_summary.leagues }} current-season leagues.</p>
+    {% elif playoff_summary.coverage %}
+      <p class="playoff-summary">
+        <strong>{{ '%.1f'|format(playoff_summary.expected) }} expected playoff teams</strong>
+        <span class="playoff-muted">across {{ playoff_summary.coverage }} of {{ playoff_summary.leagues }} current-season leagues
+          · {{ playoff_summary.bubble }} bubble (20–80%) · {{ playoff_summary.clinched }} clinched · {{ playoff_summary.eliminated }} eliminated</span>
+      </p>
+      {% if playoff_summary.contending or playoff_summary.tanking %}
+        <p class="playoff-summary playoff-muted">
+          {% if playoff_summary.contending %}Contending · {{ '%.1f'|format(playoff_summary.contending|sum) }} expected to qualify across {{ playoff_summary.contending|length }} projected{% endif %}
+          {% if playoff_summary.contending and playoff_summary.tanking %} · {% endif %}
+          {% if playoff_summary.tanking %}Tanking · {{ '%.1f'|format(playoff_summary.tanking|sum) }} expected to miss across {{ playoff_summary.tanking|length }} projected{% endif %}
+        </p>
+      {% endif %}
+    {% endif %}
+  </div>
+  <div id="playoff-progress" class="playoff-progress playoff-muted" role="status" aria-live="polite"></div>
+  <dialog class="playoff-dialog" id="playoff-dialog" aria-labelledby="playoff-dialog-title">
+    <form method="dialog"><button class="btn-ghost" type="submit" autofocus>Close</button></form>
+    <div data-playoff-content></div>
+  </dialog>
   <div class="responsive-table" style="overflow-x:auto;">
-    <table style="width:100%; border-collapse:separate; border-spacing:0 8px; color:#eaf1f7;">
+    <table id="my-leagues-table" style="width:100%; border-collapse:separate; border-spacing:0 8px; color:#eaf1f7;">
       <thead>
         <tr style="text-align:left; opacity:.9;">
           <th style="padding:10px;">League</th>
@@ -325,12 +356,21 @@
           <th style="padding:10px;">My Team</th>
           <th style="padding:10px;">Record</th>
           <th style="padding:10px;">Standing</th>
+          <th class="playoff-cell"><button class="playoff-sort" type="button" data-playoff-sort="odds">Playoff Odds ↕</button></th>
+          <th class="playoff-cell"><button class="playoff-sort" type="button" data-playoff-sort="seed">Projected Seed ↕</button>
+            <small><button class="playoff-sort playoff-muted" type="button" data-playoff-sort="finalRank">Sort by projected finish</button></small>
+          </th>
           <th style="padding:10px;">Starters</th>
         </tr>
       </thead>
       <tbody id="leagues-tbody">
         {% for league in leagues %}
+          {% set projection = projections.get(league.key, {}) %}
+          {% set outcome = projection.get('result') %}
           <tr class="league-row"
+              data-odds="{{ outcome.probability if outcome else '' }}"
+              data-seed="{{ outcome.seed if outcome and outcome.seed else '' }}"
+              data-final-rank="{{ outcome.rank if outcome and outcome.rank is not none else '' }}"
               data-league-row="{{ league.key }}"
               data-platform="{{ league.platform }}"
               data-db-id="{{ league.db_id }}"
@@ -359,6 +399,20 @@
             <td style="padding:14px; cursor:pointer;">{{ league.my_team_name or '—' }}</td>
             <td style="padding:14px; cursor:pointer;">{{ league.my_team_record or '—' }}</td>
             <td style="padding:14px; cursor:pointer;">{% if league.my_team_standing is not none %}{{ league.my_team_standing }}{% else %}—{% endif %}</td>
+            <td class="playoff-cell">
+              {% if projection %}
+                <button type="button" class="playoff-trigger{% if outcome %} {{ 'playoff-high' if outcome.probability >= 0.8 else 'playoff-medium' if outcome.probability >= 0.4 else 'playoff-low' }}{% endif %}"
+                        data-playoff-trigger aria-haspopup="dialog" aria-label="Playoff outlook for {{ league.name }}">
+                  {{ playoff_label(projection.official) if projection.official else playoff_percent(outcome.probability) if outcome else playoff_label(projection.status) }}
+                </button>
+                {% if league.platform == 'mfl' and outcome and not projection.official %}<small class="playoff-muted">MFL estimate</small>{% endif %}
+                {% if projection.stale %}<small class="playoff-muted">Stale</small>{% endif %}
+                <template>{{ playoff_details(league, projection) }}</template>
+              {% elif league.season == playoff_season %}
+                <span class="playoff-muted">Awaiting refresh</span>
+              {% else %}—{% endif %}
+            </td>
+            <td class="playoff-seed">{{ outcome.seed if outcome and outcome.seed else '—' }}</td>
             <td style="padding:14px; border-top-right-radius:12px; border-bottom-right-radius:12px; cursor:pointer;">
               <span class="roster-slots" data-raw="{{ league.roster_slots_display or '' }}">{{ league.roster_slots_display or 'Not set' }}</span>
             </td>
@@ -910,7 +964,7 @@
   if (tbody) {
     // Expand/collapse on row click, but ignore clicks on action controls
     tbody.addEventListener('click', (e) => {
-      if (e.target.closest('button, a, .js-delete-league')) return;
+      if (e.target.closest('button, a, .js-delete-league, .playoff-cell')) return;
       const row = e.target.closest('tr.league-row');
       if (!row) return;
       toggleDetails(row);
@@ -1524,6 +1578,12 @@
   }
 
 
+  function refreshLinkedProjections(items) {
+    const keys = items.filter(item => Number(item.year) === {{ playoff_season }}).map(item => item.key);
+    if (keys.length) document.dispatchEvent(new CustomEvent('rosterdash:assets-refreshed', { detail: keys }));
+  }
+
+
   async function retrySingleItem(item) {
     setRowStatus(
       item.row,
@@ -1604,6 +1664,7 @@
     let nextIndex = 0;
     let completed = 0;
     let successes = 0;
+    const refreshedItems = [];
     let failures = 0;
 
     const total =
@@ -1664,6 +1725,7 @@
 
           successes += 1;
 
+          refreshedItems.push(item);
           markRefreshSuccess(
             item
           );
@@ -1753,6 +1815,7 @@
 
 
     assetRefreshRunning = false;
+    refreshLinkedProjections(refreshedItems);
   }
 
 

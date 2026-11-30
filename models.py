@@ -688,3 +688,64 @@ class WeeklyMatchupResult(db.Model):
     opponent_team_id = db.Column(db.String(50))
     matchup_type = db.Column(db.String(16), nullable=False)
     result = db.Column(db.String(1), nullable=False)
+
+
+class LeaguePlayoffConfiguration(db.Model):
+    """Provider settings and current refresh inputs for an owned connection."""
+
+    __tablename__ = "league_playoff_configurations"
+    __table_args__ = (
+        db.UniqueConstraint("mfl_league_id", "season", name="uq_playoff_mfl_season"),
+        db.UniqueConstraint("sleeper_league_id", "season", name="uq_playoff_sleeper_season"),
+        db.CheckConstraint(
+            "(mfl_league_id IS NULL) <> (sleeper_league_id IS NULL)", name="ck_playoff_one_league"
+        ),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    mfl_league_id = db.Column(db.Integer, db.ForeignKey("leagues.id", ondelete="CASCADE"))
+    sleeper_league_id = db.Column(db.Integer, db.ForeignKey("sleeper_leagues.id", ondelete="CASCADE"))
+    season = db.Column(db.Integer, nullable=False)
+    team_id = db.Column(db.String(50))
+    generation = db.Column(db.String(24))
+    completed_week = db.Column(db.Integer)
+    rules = db.Column(db.JSON)
+    provider_settings = db.Column(db.JSON)
+    standings = db.Column(db.JSON)
+    asset_inputs = db.Column(db.JSON)
+    asset_inputs_at = db.Column(_performance_timestamp)
+    verified = db.Column(db.Boolean, nullable=False, default=False)
+    status = db.Column(db.String(30), nullable=False, default="pending")
+    error = db.Column(db.String(240))
+    refreshed_at = db.Column(_performance_timestamp)
+    attempted_at = db.Column(_performance_timestamp)
+
+
+class PlayoffFutureMatchup(db.Model):
+    __tablename__ = "playoff_future_matchups"
+
+    configuration_id = db.Column(
+        db.Integer, db.ForeignKey("league_playoff_configurations.id", ondelete="CASCADE"), primary_key=True
+    )
+    week = db.Column(db.Integer, primary_key=True)
+    matchup_key = db.Column(db.String(130), primary_key=True)
+    home_team_id = db.Column(db.String(50), nullable=False)
+    away_team_id = db.Column(db.String(50))
+    matchup_type = db.Column(db.String(12), nullable=False)
+    refreshed_at = db.Column(_performance_timestamp, nullable=False)
+
+
+class PlayoffProjectionSnapshot(db.Model):
+    __tablename__ = "playoff_projection_snapshots"
+
+    configuration_id = db.Column(
+        db.Integer, db.ForeignKey("league_playoff_configurations.id", ondelete="CASCADE"), primary_key=True
+    )
+    team_id = db.Column(db.String(50), nullable=False)
+    completed_week = db.Column(db.Integer, nullable=False)
+    model_version = db.Column(db.String(20), nullable=False)
+    input_key = db.Column(db.String(64), nullable=False)
+    input_freshness = db.Column(db.JSON, nullable=False)
+    calculated_at = db.Column(_performance_timestamp, nullable=False)
+    status = db.Column(db.String(30), nullable=False)
+    result = db.Column(db.JSON, nullable=False)

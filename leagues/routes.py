@@ -22,6 +22,8 @@ from sqlalchemy import MetaData, Table, asc, or_, select
 
 from app import db
 from models import League, Team, Player, Roster, DraftPick, DynastyRankConsensusCurrent
+from services import performance_sync
+from services.playoff_sync import cached_projections
 
 leagues_bp = Blueprint("leagues", __name__, url_prefix="/leagues")
 
@@ -778,7 +780,23 @@ def my_leagues():
         )
 
     rows.sort(key=lambda r: (-(r.season or 0) if isinstance(r.season, (int, float)) else 0, (r.name or "").lower()))
-    return render_template("my_leagues.html", leagues=rows)
+    from performance.routes import _csrf_token
+
+    season = performance_sync.current_season()
+    connections = performance_sync.connections(current_user, season)
+    projections = cached_projections(connections, season) if connections else {}
+    valid = [entry for entry in projections.values() if entry.get("result") is not None and not entry["stale"]]
+    probabilities = [entry["result"]["probability"] for entry in valid]
+    summary = {
+        "expected": sum(probabilities), "coverage": len(valid), "leagues": len(connections),
+        "clinched": sum(entry.get("official") == "clinched" for entry in valid),
+        "eliminated": sum(entry.get("official") == "eliminated" for entry in valid),
+        "bubble": sum(0.2 <= chance <= 0.8 for chance in probabilities),
+        "contending": [entry["result"]["probability"] for entry in valid if entry["strategy"] == "contending"],
+        "tanking": [1 - entry["result"]["probability"] for entry in valid if entry["strategy"] == "tanking"],
+    }
+    return render_template("my_leagues.html", leagues=rows, playoff_season=season, projections=projections,
+                           playoff_summary=summary, playoff_csrf=_csrf_token())
 
 
 @leagues_bp.route("/mfl/<int:league_id>/delete", methods=["POST"])
@@ -1193,3 +1211,6 @@ def players_lookup():
         current_app.logger.exception("players_lookup failed")
         db.session.rollback()
         return jsonify({}), 500
+
+
+from . import playoff_routes  # Register My Leagues refresh endpoints.

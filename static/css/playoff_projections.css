@@ -1,0 +1,41 @@
+.playoff-summary { margin: 0 0 .7rem; }
+.playoff-muted { color: #afbdcf; font-size: .9rem; }
+.playoff-cell { min-width: 7.5rem; padding: .55rem .6rem; }
+.playoff-cell small { display: block; }
+.playoff-trigger, .playoff-sort {
+  background: transparent;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  padding: .2rem 0;
+  text-align: left;
+}
+.playoff-trigger { text-decoration: underline; text-underline-offset: .2em; }
+.playoff-sort:hover, .playoff-trigger:hover { color: #93c5fd; }
+.playoff-high { color: #86efac; }
+.playoff-medium { color: #fcd34d; }
+.playoff-low { color: #fda4af; }
+.playoff-seed { white-space: nowrap; text-align: center; }
+.playoff-dialog {
+  width: min(42rem, calc(100% - 2rem));
+  max-height: calc(100% - 2rem);
+  overflow: auto;
+  background: #111b29;
+  color: #eaf1f7;
+  border: 1px solid #475569;
+  border-radius: .8rem;
+  padding: 1.2rem;
+}
+.playoff-dialog::backdrop { background: rgba(2, 6, 23, .78); }
+.playoff-dialog > form { display: flex; justify-content: flex-end; }
+.playoff-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+  gap: .8rem;
+}
+.playoff-facts dt { color: #afbdcf; font-size: .85rem; }
+.playoff-facts dd { margin: .2rem 0 0; font-weight: 650; }
+.playoff-distribution td:nth-child(2) { width: 55%; }
+.playoff-distribution meter { width: 100%; }
+.playoff-progress { margin: .4rem 0; }

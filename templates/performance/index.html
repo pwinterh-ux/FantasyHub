@@ -4,8 +4,9 @@
 {% macro sort_head(label, key) %}<th scope="col" data-column="{{ key }}"><button type="button" data-sort="{{ key }}">{{ label }} <span aria-hidden="true">↕</span></button></th>{% endmacro %}
 {% block content %}
 <link rel="stylesheet" href="{{ url_for('static', filename='css/performance.css') }}">
+<script src="{{ url_for('static', filename='js/playoff_projections.js') }}" defer></script>
 <script src="{{ url_for('static', filename='js/performance.js') }}" defer></script>
-<section class="performance" id="performance" data-refresh-url="{{ url_for('performance.start_refresh') }}" data-csrf="{{ token }}">
+<section class="performance" id="performance" data-refresh-url="{{ url_for('performance.start_refresh') }}" data-csrf="{{ token }}" data-playoff-refresh-url="{{ url_for('leagues.start_playoff_refresh') }}">
   <header class="perf-heading">
     <div>
       <h1>Performance</h1>

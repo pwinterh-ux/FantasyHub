@@ -224,11 +224,15 @@ class MFLClient:
         cookie: str,
         *,
         context: Optional[Dict[str, Any]] = None,
+        bounded: bool = False,
+        all_columns: bool = False,
     ) -> bytes:
         ctx = {"resource": "standings", "league_id": str(league_id)}
         if context:
             ctx.update(context)
-        return self._export("leagueStandings", params={"L": league_id}, cookie=cookie, context=ctx)
+        params = {"L": league_id, "ALL": 1} if all_columns else {"L": league_id}
+        limits = {"retries": 1, "max_retry_after": 2, "private": True} if bounded else {}
+        return self._export("leagueStandings", params=params, cookie=cookie, context=ctx, **limits)
 
     def get_league_info(
         self,
@@ -236,12 +240,14 @@ class MFLClient:
         cookie: str,
         *,
         context: Optional[Dict[str, Any]] = None,
+        bounded: bool = False,
     ) -> bytes:
         """League metadata, including <franchise ...> and baseURL."""
         ctx = {"resource": "league", "league_id": str(league_id)}
         if context:
             ctx.update(context)
-        return self._export("league", params={"L": league_id}, cookie=cookie, context=ctx)
+        limits = {"retries": 1, "max_retry_after": 2, "private": True} if bounded else {}
+        return self._export("league", params={"L": league_id}, cookie=cookie, context=ctx, **limits)
 
     def get_rosters(
         self,
@@ -321,6 +327,14 @@ class MFLClient:
         return self._export(
             "schedule", params={"L": league_id}, cookie=cookie, context=ctx, **limits,
         )
+
+    def get_playoff_brackets(self, league_id, cookie, *, bracket_id=None):
+        params = {"L": league_id}
+        export = "playoffBrackets"
+        if bracket_id is not None:
+            params["BRACKET_ID"] = bracket_id
+            export = "playoffBracket"
+        return self._export(export, params=params, cookie=cookie, retries=1, max_retry_after=2, private=True)
 
     def get_historical_weekly_results(self, league_id: str, cookie: str | None) -> bytes:
         """Year-to-date finalized weekly exports used when schedule coverage is incomplete."""
