@@ -155,6 +155,9 @@ def sync_league_from_payload(
 ) -> dict:
     """Apply Sleeper payloads to the database for a single league."""
 
+    rosters = list(rosters or ())
+    matchups = list(matchups or ())
+
     # -------- League metadata --------
     try:
         league_year = int(league_info.get("season"))
@@ -408,6 +411,10 @@ def sync_league_from_payload(
             picks_rows += 1
 
     league.synced_at = datetime.utcnow()
+    if site_user is not None:
+        from services.playoff_sync import save_sleeper_asset_inputs
+
+        save_sleeper_asset_inputs(league, site_user, league_info, rosters, matchups)
     db.session.commit()
 
     try:

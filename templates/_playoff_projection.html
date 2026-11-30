@@ -1,0 +1,114 @@
+{% macro percent(chance, estimated=true) -%}
+  {%- if estimated and chance < 0.001 -%}&lt;0.1%
+  {%- elif estimated and chance > 0.999 -%}&gt;99.9%
+  {%- else -%}{{ '%.1f'|format(chance * 100) }}%
+  {%- endif -%}
+{%- endmacro %}
+
+{% macro record(values, expected=false) -%}
+  {%- set format = '%.1f' if expected else '%d' -%}
+  {{ format|format(values[0]) }}–{{ format|format(values[1]) }}{% if values[2] %}–{{ format|format(values[2]) }}{% endif %}
+{%- endmacro %}
+
+{% macro label(status) -%}
+  {{ {
+    'unsupported': 'Unsupported format',
+    'settings_unavailable': 'Settings unavailable',
+    'schedule_unavailable': 'Schedule unavailable',
+    'standings_unavailable': 'Standings unavailable',
+    'bracket_unavailable': 'Bracket unavailable',
+    'insufficient_history': 'Insufficient historical data',
+    'refreshing': 'Refresh in progress',
+    'checking': 'Refresh in progress',
+    'pending': 'Awaiting refresh',
+    'clinched': 'Clinched',
+    'eliminated': 'Eliminated'
+  }.get(status, 'Awaiting refresh') }}
+{%- endmacro %}
+
+{% macro details(league, projection) %}
+  {% set outcome = projection.result %}
+  <h3 data-projection-title>{{ league.name }} · Playoff outlook</h3>
+  {% if projection.stale %}<p class="playoff-muted">Stale projection. {{ projection.message or 'Refresh playoff odds for the latest inputs.' }}</p>{% endif %}
+  {% if outcome %}
+    {% set rules = projection.rules %}
+    <p class="playoff-muted">
+      Finalized through Week {{ projection.cutoff }} ·
+      Last checked <time data-playoff-time datetime="{{ projection.calculated.isoformat() }}Z">{{ projection.calculated.strftime('%b %d %Y %H:%M UTC') }}</time>
+    </p>
+    <dl class="playoff-facts">
+      {% if outcome.current_record is defined %}
+        <div><dt>Current record</dt><dd>{{ record(outcome.current_record) }}</dd></div>
+        <div><dt>Current standing</dt><dd>{{ outcome.current_rank }}</dd></div>
+      {% endif %}
+      <div><dt>Playoff spots</dt><dd>{{ rules.spots }}</dd></div>
+      <div><dt>Last regular-season week</dt><dd>{{ rules.last_week }}</dd></div>
+      <div><dt>Remaining head-to-head games</dt><dd>{{ outcome.games|length }}</dd></div>
+      {% if projection.official %}
+        <div><dt>Official bracket</dt><dd>{{ label(projection.official) }}</dd></div>
+        <div><dt>Final record</dt><dd>{{ record(outcome.record) }}</dd></div>
+        {% if outcome.seed %}<div><dt>Official playoff seed</dt><dd>{{ outcome.seed }}</dd></div>{% endif %}
+      {% else %}
+        <div><dt>Playoff odds</dt><dd>{{ percent(outcome.probability) }}</dd></div>
+        <div><dt>Expected final record</dt><dd>{{ record(outcome.display_record or outcome.record, true) }}</dd></div>
+        <div><dt>Expected final standing</dt><dd>{{ '%.1f'|format(outcome.rank) }}</dd></div>
+        <div><dt>Likeliest seed if qualified</dt><dd>{{ outcome.seed or '—' }}</dd></div>
+        {% if rules.byes and outcome.bye_probability is not none %}
+          <div><dt>First-round bye</dt><dd>{{ percent(outcome.bye_probability) }}</dd></div>
+        {% endif %}
+      {% endif %}
+    </dl>
+
+    {% if outcome.games %}
+      <h4>Remaining head-to-head schedule</h4>
+      <div class="responsive-table">
+        <table class="standings-table">
+          <thead><tr><th>Week</th><th>Opponent</th><th>Record</th><th>Win odds</th></tr></thead>
+          <tbody>
+          {% for game in outcome.games %}
+            <tr><td>{{ game.week }}</td><td>{{ game.name or game.opponent }}</td>
+              <td>{{ record(game.record) }}</td><td>{{ percent(game.probability) }}</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% endif %}
+
+    {% if outcome.distribution %}
+      <h4>Seed distribution</h4>
+      <table class="standings-table playoff-distribution">
+        <tbody>
+          {% for chance in outcome.distribution[1:] + outcome.distribution[:1] %}
+            <tr>
+              <th scope="row">{{ 'Miss playoffs' if loop.last else 'Seed ' ~ loop.index }}</th>
+              <td><meter min="0" max="1" value="{{ chance }}" aria-hidden="true"></meter></td>
+              <td>{{ percent(chance, false) }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      <p class="playoff-muted">
+        Rules use overall record, then points for{% if rules.points_against %}, then higher points against{% endif %}.
+        {% if rules.division_winners %}Division winners receive the top two seeds.{% endif %}
+        {% if rules.median %}Each regular-season week includes a game against the league median.{% endif %}
+        Commissioner seeding decisions can change the playoff field.
+      </p>
+      <p class="playoff-muted">
+        Based on {{ outcome.history_weeks }} completed scoring weeks for your team and
+        {{ '{:,}'.format(outcome.valid_simulations) }} simulated regular seasons using finalized standings and recency-weighted weekly scores.
+        Live scoring, player projections, injuries, trades and NFL bye weeks are outside the model.
+        {% if outcome.points_differ %}
+          Official standings point totals differ from the weekly exports. Seeding uses the official totals.
+        {% endif %}
+        {% if outcome.valid_simulations < outcome.simulations %}
+          Unresolved ties affected {{ outcome.simulations - outcome.valid_simulations }} simulations.
+        {% endif %}
+      </p>
+    {% elif projection.official and not outcome.seed and projection.official == 'clinched' %}
+      <p class="playoff-muted">The official bracket confirms qualification. This provider response omits the seed.</p>
+    {% endif %}
+  {% else %}
+    <p><strong>{{ label(projection.status) }}</strong></p>
+    <p class="playoff-muted">{{ projection.message or 'Refresh playoff odds to check this league.' }}</p>
+  {% endif %}
+{% endmacro %}

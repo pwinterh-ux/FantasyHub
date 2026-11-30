@@ -20,6 +20,7 @@ from services.mfl_results import franchise_id, parse_schedule, parse_weekly_resu
 from services.performance_results import (
     COMPLETE, LAST_WEEK, PARTIAL, READY, UNAVAILABLE, ProviderError, Week, positive_int,
 )
+from services.playoff_rules import sleeper_settings_subset
 from services.sleeper_client import SleeperClient, season_default
 from services.sleeper_results import parse_matchups, parse_settings
 
@@ -38,6 +39,7 @@ class Connection:
     team_id: str | None
     names: dict
     host: str | None = None
+    synced_at: datetime | None = None
 
 
 def now_utc():
@@ -109,7 +111,7 @@ def connections(user, season, platform=None, league_id=None):
             if name == "mfl":
                 teams = {franchise_id(t.mfl_id): t.name for t in league.teams if franchise_id(t.mfl_id)}
                 items.append(Connection(name, league.id, season, league.mfl_id, league.name,
-                                        franchise_id(league.franchise_id), teams, league.league_host))
+                                        franchise_id(league.franchise_id), teams, league.league_host, league.synced_at))
             else:
                 teams = {str(t.sleeper_roster_id): t.name or t.owner_name for t in league.teams}
                 local = {str(t.sleeper_roster_id) for t in league.teams if t.user_id == user.id}
@@ -118,7 +120,7 @@ def connections(user, season, platform=None, league_id=None):
                 candidates = local | owner
                 own = next(iter(candidates)) if len(candidates) == 1 else None
                 items.append(Connection(name, league.id, season, league.sleeper_id,
-                                        league.name or "Sleeper league", own, teams))
+                                        league.name or "Sleeper league", own, teams, synced_at=league.synced_at))
     return sorted(items, key=lambda league: (league.name.casefold(), league.platform, league.id))
 
 
@@ -226,7 +228,9 @@ def _mfl_weeks(league, auth, completed):
 
 
 def _sleeper_settings(client, league, completed):
-    settings = parse_settings(client.get_league(league.external_id), league.season)
+    payload = client.get_league(league.external_id)
+    settings = parse_settings(payload, league.season)
+    settings["league"] = sleeper_settings_subset(payload)
     start = settings["playoff_start"]
     if start and start <= completed and settings["playoff_round"] == 0:
         # Brackets give official playoff and consolation outcomes, including tiebreakers.
