@@ -16,7 +16,8 @@ from models import (
 )
 from services import performance_sync as perf
 from services.mfl_client import MFLClient
-from services.performance_results import ProviderError, positive_int
+from services.mfl_results import parse_schedule
+from services.performance_results import COMPLETE, ProviderError, positive_int
 from services.playoff_rules import (
     BRACKET, HISTORY, SCHEDULE, SETTINGS, STANDINGS, UNSUPPORTED, ProjectionError,
     mfl_bracket_settings, mfl_official_seeds, mfl_settings, mfl_standings,
@@ -137,7 +138,7 @@ def _provider_data(user, league, batch, asset_inputs, saved_settings):
         validate_sleeper_boundary(standings, rules, provider, completed)
         if completed == rules.last_week:
             field = sleeper_official_field(client.get_playoff_bracket(league.external_id), standings.keys(), rules.spots)
-            return rules, provider, standings, [], field, None
+            return rules, provider, standings, [], field, {}
         validate_sleeper_rules(rules, provider)
         games = []
         if asset_inputs and completed < (asset_inputs["week"] or 0) <= rules.last_week:
@@ -145,7 +146,7 @@ def _provider_data(user, league, batch, asset_inputs, saved_settings):
                 games = sleeper_schedule(asset_inputs["matchups"], asset_inputs["week"], standings.keys())
             except ProjectionError:
                 pass  # Fetch and validate this week in its own request.
-        return rules, provider, standings, games, None, None
+        return rules, provider, standings, games, None, {}
 
     host, cookie = perf._mfl_credentials(league, user)
     client = MFLClient(league.season, f"https://{host}/{league.season}/", timeout=6)
@@ -157,22 +158,19 @@ def _provider_data(user, league, batch, asset_inputs, saved_settings):
                                          len(settings.teams))
     provider = {"source": "MFL league, leagueStandings and playoffBrackets", "teams": len(settings.teams),
                 "divisions": settings.divisions, "standings_sort": settings.sort, "bracket_id": bracket}
-    rules = Rules(settings.start, settings.end, spots, settings.precision, points_against="OPP_PTS" in settings.sort)
+    # MFL's directional estimate uses winning percentage and points for.
+    rules = Rules(settings.start, settings.end, spots, settings.precision, points_against=False, coin_toss=True)
     if cutoff >= settings.end:
         field = mfl_official_seeds(client.get_playoff_brackets(external, cookie, bracket_id=bracket),
                                    bracket, settings.teams, spots)
-        return rules, provider, standings, [], field, None
-    games = []
-    if batch["source"] != "performance":
-        xml = client.get_schedule(external, cookie, bounded=True)
-        games, records = mfl_schedule(xml, settings.teams, range(settings.start, settings.end + 1), cutoff)
-        if any([records[team][outcome] for outcome in "WLT"] != team_row.record
-               for team, team_row in standings.items()):
-            raise ProjectionError(STANDINGS, "MFL standings and finalized schedule results use different cutoffs.")
-    # Standings sort controls the standings display. The documented exports
-    # describe bracket slots but do not identify how they are awarded.
-    reason = "MFL exposes standings and bracket sizes, but did not verify how championship seeds are awarded."
-    return rules, provider, standings, games, None, reason
+        return rules, provider, standings, [], field, {}
+    xml = client.get_schedule(external, cookie, bounded=True)
+    games, records = mfl_schedule(xml, settings.teams, range(settings.start, settings.end + 1), cutoff)
+    if any([records[team][outcome] for outcome in "WLT"] != team_row.record
+           for team, team_row in standings.items()):
+        raise ProjectionError(STANDINGS, "MFL standings and finalized schedule results use different cutoffs.")
+    history = parse_schedule(xml, cutoff, league.team_id, settings.teams)
+    return rules, provider, standings, games, None, history
 
 
 def _failure(config, exc, fallback=SETTINGS):
@@ -251,7 +249,9 @@ def setup(user, league, batch):
     try:
         if not league.team_id or not positive_int(league.external_id):
             raise ProjectionError(STANDINGS, "The connected team or league ID could not be identified.")
-        rules, provider, standings, games, field, reason = _provider_data(user, league, batch, asset_inputs, settings)
+        rules, provider, standings, games, field, schedule_history = _provider_data(
+            user, league, batch, asset_inputs, settings
+        )
         error = None
     except perf.PROVIDER_FAILURES as exc:
         error = exc
@@ -269,11 +269,9 @@ def setup(user, league, batch):
               and previous_standings == encoded and refreshed and now - refreshed <= RESUME_FOR)
     config.status = "refreshing"
     config.completed_week, config.rules, config.provider_settings = completed, asdict(rules), provider
-    config.standings, config.verified, config.refreshed_at = encoded, not reason, now
-    if not resume and (games or not reason or batch["source"] != "performance"):
+    config.standings, config.verified, config.refreshed_at = encoded, True, now
+    if league.platform == "mfl" or not resume:
         _save_games(config.id, games, now)
-    if reason:
-        return _failure(config, ProjectionError(UNSUPPORTED, reason))
     if field is not None:
         _official(config, standings, field)
         db.session.commit()
@@ -285,6 +283,17 @@ def setup(user, league, batch):
         PerformanceWeek.query.filter_by(preference_id=preference.id).delete(synchronize_session=False)
         preference.team_id, preference.last_success_at, preference.provider_settings = league.team_id, None, None
     old_weeks = {row.week: row for row in PerformanceWeek.query.filter_by(preference_id=preference.id)}
+    if league.platform == "mfl":
+        saved = False
+        for week in range(rules.start_week, completed + 1):
+            prior = old_weeks.get(week)
+            data = schedule_history[week]
+            if (prior is None or not prior.scores_complete) and data.scores_complete and data.status in COMPLETE:
+                saved = perf._store_week(preference, week, data, now) or saved
+        if saved:
+            preference.last_success_at = max(preference.last_success_at or now, now)
+        db.session.commit()
+        return {"ok": True, "weeks": []}
     historical = [week for week in range(rules.start_week, completed + 1)
                   if not (week in old_weeks and old_weeks[week].scores_complete and old_weeks[week].synced_at and
                           (week < completed - 1 or (batch["source"] == "performance" or resume)
@@ -370,7 +379,7 @@ def finish(user, league, batch):
         abs(sum(history[team].values()) - row.points_for) > Decimal("0.01") * total_weeks
         for team, row in standings.items()
     )
-    if points_differ:
+    if points_differ and league.platform == "sleeper":
         older_weeks = sorted(week for week, stamp in coverage.items() if stamp < config.attempted_at)
         if older_weeks and not config.provider_settings.get("history_rechecked"):
             config.provider_settings = {**config.provider_settings, "history_rechecked": True}

@@ -32,6 +32,12 @@
   {% if projection.stale %}<p class="playoff-muted">Stale projection. {{ projection.message or 'Refresh playoff odds for the latest inputs.' }}</p>{% endif %}
   {% if outcome %}
     {% set rules = projection.rules %}
+    {% if league.platform == 'mfl' and not projection.official %}
+      <p class="playoff-muted">
+        This estimate fills the detected championship bracket with the top teams by overall winning percentage,
+        then cumulative points for. Actual qualification may differ under league-specific rules.
+      </p>
+    {% endif %}
     <p class="playoff-muted">
       Finalized through Week {{ projection.cutoff }} ·
       Last checked <time data-playoff-time datetime="{{ projection.calculated.isoformat() }}Z">{{ projection.calculated.strftime('%b %d %Y %H:%M UTC') }}</time>
@@ -87,12 +93,14 @@
           {% endfor %}
         </tbody>
       </table>
-      <p class="playoff-muted">
-        Rules use overall record, then points for{% if rules.points_against %}, then higher points against{% endif %}.
-        {% if rules.division_winners %}Division winners receive the top two seeds.{% endif %}
-        {% if rules.median %}Each regular-season week includes a game against the league median.{% endif %}
-        Commissioner seeding decisions can change the playoff field.
-      </p>
+      {% if league.platform == 'sleeper' %}
+        <p class="playoff-muted">
+          Rules use overall record, then points for{% if rules.points_against %}, then higher points against{% endif %}.
+          {% if rules.division_winners %}Division winners receive the top two seeds.{% endif %}
+          {% if rules.median %}Each regular-season week includes a game against the league median.{% endif %}
+          Commissioner seeding decisions can change the playoff field.
+        </p>
+      {% endif %}
       <p class="playoff-muted">
         Based on {{ outcome.history_weeks }} completed scoring weeks for your team and
         {{ '{:,}'.format(outcome.valid_simulations) }} simulated regular seasons using finalized standings and recency-weighted weekly scores.

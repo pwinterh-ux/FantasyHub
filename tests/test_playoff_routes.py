@@ -8,7 +8,7 @@ from sqlalchemy import inspect
 
 from app import db
 from models import (
-    LeaguePerformancePreference, LeaguePlayoffConfiguration, PerformanceWeek,
+    League, LeaguePerformancePreference, LeaguePlayoffConfiguration, PerformanceWeek,
     PlayoffFutureMatchup, PlayoffProjectionSnapshot, SleeperLeague, SleeperTeam, WeeklyTeamScore,
 )
 from scripts.migrate_playoff_projections import TABLES, migrate
@@ -211,30 +211,124 @@ def test_existing_asset_and_performance_inputs_are_reused_and_history_invalidate
     assert "Stale projection" in browser.get("/leagues").get_data(as_text=True)
 
 
-def test_mfl_preserves_precise_settings_and_publishes_only_official_qualification(feature, monkeypatch):
-    app, sleeper, user, _, league, *_ = feature
+@pytest.fixture
+def mfl_provider(feature, monkeypatch):
     mfl = Mock()
-    mfl.get_league_info.return_value = MFL_LEAGUE.replace(b'id="100"', b'id="123"')
-    mfl.get_standings.return_value = MFL_STANDINGS
-    mfl.get_schedule.return_value = MFL_SCHEDULE
-    mfl.get_playoff_brackets.side_effect = lambda *_, bracket_id=None: MFL_BRACKET if bracket_id else MFL_BRACKETS
+    mfl.get_league_info.return_value = (MFL_LEAGUE.replace(b'id="100"', b'id="123"')
+                                       .replace(b'lastRegularSeasonWeek="2"', b'lastRegularSeasonWeek="5"')
+                                       .replace(b'PCT,PTS,', b'DIV_PCT,OPP_PTS,'))
+    mfl.get_standings.return_value = (MFL_STANDINGS.replace(b'"1-0-0"', b'"4-0-0"').replace(b'"0-1-0"', b'"0-4-0"')
+                                     .replace(b'"55.123"', b'"220.492"').replace(b'"54.999"', b'"219.996"')
+                                     .replace(b'pf="0"', b'pf="40"'))
+    past, future = MFL_SCHEDULE.split(b'<weeklySchedule week="2">')
+    past = (past.removeprefix(b"<schedule>").replace(b'result="W"', b'result="W" score="55.123"')
+            .replace(b'result="L"', b'result="L" score="54.999"').replace(b'id="0003"', b'id="0003" score="10"'))
+    mfl.get_schedule.return_value = (b"<schedule>" + b"".join(
+        past.replace(b'week="1"', f'week="{week}"'.encode()) for week in range(1, 5)
+    ) + b'<weeklySchedule week="5">' + future)
+    official = (MFL_BRACKET.replace(b'week="3"', b'week="6"')
+                .replace(b'seed="2" franchise_id="0002"', b'seed="2" franchise_id="0001"')
+                .replace(b'seed="1" franchise_id="0001"', b'seed="1" franchise_id="0002"'))
+    brackets = MFL_BRACKETS.replace(b'startWeek="3"', b'startWeek="6"')
+    mfl.get_playoff_brackets.side_effect = lambda *_, bracket_id=None: official if bracket_id else brackets
     monkeypatch.setattr("services.playoff_sync.MFLClient", lambda *_, **__: mfl)
-    sleeper.get_nfl_season_state.return_value = {"season": str(SEASON), "season_type": "regular", "leg": 2}
+    return mfl
+
+
+@pytest.mark.parametrize("source", ["manual", "performance"])
+def test_mfl_estimates_and_reuses_precise_inputs_and_doubleheaders(feature, mfl_provider, source):
+    app, _, user, _, league, *_ = feature
+    browser = sign_in(app, user)
+    headers = csrf(browser)
+    with app.app_context():
+        db.session.add(LeaguePerformancePreference(mfl_league_id=league, season=SEASON, team_id="0001",
+                                                    strategy="contending"))
+        db.session.commit()
+    payload = {"source": source, "leagues": [f"mfl-{league}"]}
+    plan = start(browser, headers, payload)
+    url, prepared = prepare(browser, headers, plan, "mfl", league)
+    assert prepared == {"ok": True, "weeks": []}
+    assert request_step(browser, headers, plan, url, "finish").json["ok"]
+    mfl_provider.get_schedule.assert_called_once()
+    with app.app_context():
+        config = LeaguePlayoffConfiguration.query.one()
+        snapshot = PlayoffProjectionSnapshot.query.one()
+        assert config.standings["0001"]["points_for"] == "220.492"
+        assert config.rules["spots"] == 2
+        assert not config.rules["points_against"] and not config.rules["division_winners"]
+        assert PlayoffFutureMatchup.query.count() == 3  # Two games and a bye.
+        assert snapshot.status == "ready" and snapshot.result["probability"] == 1.0
+        assert [game["week"] for game in snapshot.result["games"]] == [5, 5]
+        assert WeeklyTeamScore.query.count() == 12
+        preference = LeaguePerformancePreference.query.one()
+        assert preference.strategy == "contending"
+        inputs = snapshot.input_key
+        scored_at = preference.last_success_at
+    assert run(browser, headers, start(browser, headers, payload), "mfl", league)["ok"]
+    with app.app_context():
+        assert PlayoffProjectionSnapshot.query.one().input_key == inputs
+        assert LeaguePerformancePreference.query.one().last_success_at == scored_at
+    page = browser.get("/leagues").get_data(as_text=True)
+    assert "MFL estimate" in page and "&gt;99.9%" in page
+    assert "Actual qualification may differ under league-specific rules." in page
+    assert "Clinched</button>" not in page
+
+
+@pytest.mark.parametrize(
+    ("problem", "status"),
+    [("missing score", "insufficient_history"), ("duplicate matchup", "schedule_unavailable"),
+     ("missing field size", "settings_unavailable"), ("inconsistent record", "standings_unavailable")],
+)
+def test_mfl_requires_reliable_inputs(feature, mfl_provider, problem, status):
+    app, _, user, _, league, *_ = feature
+    if problem == "missing score":
+        mfl_provider.get_schedule.return_value = mfl_provider.get_schedule.return_value.replace(b' score="10"', b"")
+    elif problem == "duplicate matchup":
+        mfl_provider.get_schedule.return_value = mfl_provider.get_schedule.return_value.replace(b'id="101"', b'id="100"')
+    elif problem == "missing field size":
+        mfl_provider.get_playoff_brackets.side_effect = None
+        mfl_provider.get_playoff_brackets.return_value = (MFL_BRACKETS.replace(b'startWeek="3"', b'startWeek="6"')
+                                                         .replace(b' teamsInvolved="2"', b""))
+    else:
+        mfl_provider.get_standings.return_value = mfl_provider.get_standings.return_value.replace(b'"4-0-0"', b'"3-0-0"')
     browser = sign_in(app, user)
     headers = csrf(browser)
     assert not run(browser, headers, start(browser, headers), "mfl", league)["ok"]
     with app.app_context():
-        config = LeaguePlayoffConfiguration.query.one()
-        assert config.status == "unsupported"
-        assert config.standings["0001"]["points_for"] == "55.123"
-        assert PlayoffFutureMatchup.query.count() == 3
+        assert LeaguePlayoffConfiguration.query.one().status == status
         assert PlayoffProjectionSnapshot.query.count() == 0
-    sleeper.get_nfl_season_state.return_value["leg"] = 3
+
+
+def test_mfl_zero_simulated_probability_remains_an_estimate(feature, mfl_provider):
+    app, _, user, _, league, *_ = feature
+    with app.app_context():
+        db.session.get(League, league).franchise_id = "0003"
+        db.session.commit()
+    browser = sign_in(app, user)
+    headers = csrf(browser)
     assert run(browser, headers, start(browser, headers), "mfl", league)["ok"]
     with app.app_context():
         snapshot = PlayoffProjectionSnapshot.query.one()
-        assert snapshot.status == "clinched" and snapshot.result["seed"] == 1
-    mfl.get_playoff_brackets.side_effect = requests.Timeout
+        assert snapshot.status == "ready" and snapshot.result["probability"] == 0.0
+    page = browser.get("/leagues").get_data(as_text=True)
+    assert "MFL estimate" in page and "&lt;0.1%" in page
+    assert "Eliminated</button>" not in page
+
+
+def test_mfl_publishes_official_qualification_after_regular_season(feature, mfl_provider):
+    app, sleeper, user, _, league, *_ = feature
+    browser = sign_in(app, user)
+    headers = csrf(browser)
+    assert run(browser, headers, start(browser, headers), "mfl", league)["ok"]
+    sleeper.get_nfl_season_state.return_value["leg"] = 6
+    mfl_provider.get_schedule.reset_mock()
+    assert run(browser, headers, start(browser, headers), "mfl", league) == {"ok": True, "done": True}
+    mfl_provider.get_schedule.assert_not_called()
+    with app.app_context():
+        snapshot = PlayoffProjectionSnapshot.query.one()
+        assert snapshot.status == "clinched" and snapshot.result["seed"] == 2
+    assert "MFL estimate" not in browser.get("/leagues").get_data(as_text=True)
+    mfl_provider.get_playoff_brackets.side_effect = requests.Timeout
     assert not run(browser, headers, start(browser, headers), "mfl", league)["ok"]
     assert "Stale projection" in browser.get("/leagues").get_data(as_text=True)
 

@@ -405,6 +405,7 @@
                         data-playoff-trigger aria-haspopup="dialog" aria-label="Playoff outlook for {{ league.name }}">
                   {{ playoff_label(projection.official) if projection.official else playoff_percent(outcome.probability) if outcome else playoff_label(projection.status) }}
                 </button>
+                {% if league.platform == 'mfl' and outcome and not projection.official %}<small class="playoff-muted">MFL estimate</small>{% endif %}
                 {% if projection.stale %}<small class="playoff-muted">Stale</small>{% endif %}
                 <template>{{ playoff_details(league, projection) }}</template>
               {% elif league.season == playoff_season %}
