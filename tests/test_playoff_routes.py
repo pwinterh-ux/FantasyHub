@@ -114,14 +114,14 @@ def test_manual_refresh_initializes_performance_and_persists_ui_without_fetching
     calls = list(provider.mock_calls)
     page = client.get("/leagues").get_data(as_text=True)
     assert provider.mock_calls == calls
-    assert "Playoff Odds" in page and "Seed distribution" in page and "100 simulated regular seasons" in page
-    assert "&gt;99.9%" in page and "<strong>1.0 expected playoff teams</strong>" in page
+    assert "Top 2 %" in page and "Overall standings distribution" in page and "100 simulated regular seasons" in page
     assert "Roster 2" in page and "Clinched</button>" not in page
     with app.app_context():
         assert WeeklyTeamScore.query.count() == 24
         assert PlayoffFutureMatchup.query.count() == 9
         snapshot = PlayoffProjectionSnapshot.query.one()
         assert snapshot.completed_week == 4 and snapshot.result["simulations"] == 100
+        assert "<strong>%.1f expected Top 2</strong>" % snapshot.result["top2"] in page
         assert snapshot.result["current_record"] == [4, 0, 0]
         assert snapshot.result["display_record"][0] > 6
         assert sum(snapshot.result["display_record"]) == pytest.approx(7)
@@ -175,7 +175,7 @@ def test_access_ownership_cascades_and_idempotent_migration(feature):
         team = SleeperTeam.query.filter_by(league_id=league, sleeper_roster_id=1).one()
         team.owner_user_id = None
         db.session.commit()
-    assert "1.0 expected playoff teams" not in browser.get("/leagues").get_data(as_text=True)
+    assert "1.0 expected Top 2" not in browser.get("/leagues").get_data(as_text=True)
     with app.app_context():
         db.session.delete(db.session.get(SleeperLeague, league))
         db.session.commit()
@@ -255,9 +255,8 @@ def test_mfl_estimates_and_reuses_precise_inputs_and_doubleheaders(feature, mfl_
         snapshot = PlayoffProjectionSnapshot.query.one()
         assert config.standings["0001"]["points_for"] == "220.492"
         assert config.rules["spots"] == 2
-        assert not config.rules["points_against"] and not config.rules["division_winners"]
         assert PlayoffFutureMatchup.query.count() == 3  # Two games and a bye.
-        assert snapshot.status == "ready" and snapshot.result["probability"] == 1.0
+        assert snapshot.status == "ready" and snapshot.result["top2"] == 1.0
         assert [game["week"] for game in snapshot.result["games"]] == [5, 5]
         assert WeeklyTeamScore.query.count() == 12
         preference = LeaguePerformancePreference.query.one()
@@ -269,15 +268,15 @@ def test_mfl_estimates_and_reuses_precise_inputs_and_doubleheaders(feature, mfl_
         assert PlayoffProjectionSnapshot.query.one().input_key == inputs
         assert LeaguePerformancePreference.query.one().last_success_at == scored_at
     page = browser.get("/leagues").get_data(as_text=True)
-    assert "MFL estimate" in page and "&gt;99.9%" in page
-    assert "Actual qualification may differ under league-specific rules." in page
+    assert "&gt;99%" in page
+    assert "Actual qualification and seeding may differ based on individual league rules." in page
     assert "Clinched</button>" not in page
 
 
 @pytest.mark.parametrize(
     ("problem", "status"),
     [("missing score", "insufficient_history"), ("duplicate matchup", "schedule_unavailable"),
-     ("missing field size", "settings_unavailable"), ("inconsistent record", "standings_unavailable")],
+     ("inconsistent record", "standings_unavailable")],
 )
 def test_mfl_requires_reliable_inputs(feature, mfl_provider, problem, status):
     app, _, user, _, league, *_ = feature
@@ -285,10 +284,6 @@ def test_mfl_requires_reliable_inputs(feature, mfl_provider, problem, status):
         mfl_provider.get_schedule.return_value = mfl_provider.get_schedule.return_value.replace(b' score="10"', b"")
     elif problem == "duplicate matchup":
         mfl_provider.get_schedule.return_value = mfl_provider.get_schedule.return_value.replace(b'id="101"', b'id="100"')
-    elif problem == "missing field size":
-        mfl_provider.get_playoff_brackets.side_effect = None
-        mfl_provider.get_playoff_brackets.return_value = (MFL_BRACKETS.replace(b'startWeek="3"', b'startWeek="6"')
-                                                         .replace(b' teamsInvolved="2"', b""))
     else:
         mfl_provider.get_standings.return_value = mfl_provider.get_standings.return_value.replace(b'"4-0-0"', b'"3-0-0"')
     browser = sign_in(app, user)
@@ -309,9 +304,9 @@ def test_mfl_zero_simulated_probability_remains_an_estimate(feature, mfl_provide
     assert run(browser, headers, start(browser, headers), "mfl", league)["ok"]
     with app.app_context():
         snapshot = PlayoffProjectionSnapshot.query.one()
-        assert snapshot.status == "ready" and snapshot.result["probability"] == 0.0
+        assert snapshot.status == "ready" and snapshot.result["top2"] == 0.0
     page = browser.get("/leagues").get_data(as_text=True)
-    assert "MFL estimate" in page and "&lt;0.1%" in page
+    assert "&lt;1%" in page
     assert "Eliminated</button>" not in page
 
 
@@ -321,16 +316,22 @@ def test_mfl_publishes_official_qualification_after_regular_season(feature, mfl_
     headers = csrf(browser)
     assert run(browser, headers, start(browser, headers), "mfl", league)["ok"]
     sleeper.get_nfl_season_state.return_value["leg"] = 6
-    mfl_provider.get_schedule.reset_mock()
+    mfl_provider.get_schedule.return_value = (
+        mfl_provider.get_schedule.return_value.replace(b'<franchise id="0001"/>', b'<franchise id="0001" result="W"/>')
+        .replace(b'<franchise id="0002"/>', b'<franchise id="0002" result="L"/>')
+    )
+    mfl_provider.get_standings.return_value = (
+        mfl_provider.get_standings.return_value.replace(b'"4-0-0"', b'"6-0-0"').replace(b'"0-4-0"', b'"0-6-0"')
+    )
     assert run(browser, headers, start(browser, headers), "mfl", league) == {"ok": True, "done": True}
-    mfl_provider.get_schedule.assert_not_called()
     with app.app_context():
         snapshot = PlayoffProjectionSnapshot.query.one()
-        assert snapshot.status == "clinched" and snapshot.result["seed"] == 2
-    assert "MFL estimate" not in browser.get("/leagues").get_data(as_text=True)
+        assert snapshot.status == "final"
+        assert snapshot.result["rank"] == 1 and snapshot.result["official_seed"] == 2
     mfl_provider.get_playoff_brackets.side_effect = requests.Timeout
-    assert not run(browser, headers, start(browser, headers), "mfl", league)["ok"]
-    assert "Stale projection" in browser.get("/leagues").get_data(as_text=True)
+    assert run(browser, headers, start(browser, headers), "mfl", league) == {"ok": True, "done": True}
+    with app.app_context():
+        assert "official_seed" not in PlayoffProjectionSnapshot.query.one().result
 
 
 def test_refresh_checks_older_scores_and_discloses_official_points_adjustments(feature):
@@ -349,7 +350,7 @@ def test_refresh_checks_older_scores_and_discloses_official_points_adjustments(f
         assert request_step(browser, headers, plan, url, "week", week).json["ok"]
     assert request_step(browser, headers, plan, url, "finish").json["ok"]
     page = browser.get("/leagues").get_data(as_text=True)
-    assert "Seeding uses the official totals." in page
+    assert "Projections use the official totals." in page
 
 
 def test_sleeper_official_bracket_uses_published_membership_and_never_simulates(feature):
@@ -364,4 +365,74 @@ def test_sleeper_official_bracket_uses_published_membership_and_never_simulates(
     provider.get_matchups.assert_not_called()
     with app.app_context():
         snapshot = PlayoffProjectionSnapshot.query.one()
-        assert (snapshot.status, snapshot.result["simulations"], snapshot.result["probability"]) == ("eliminated", 0, 0.0)
+        assert (snapshot.status, snapshot.result["simulations"], snapshot.result["rank"]) == ("final", 0, 1.0)
+        assert snapshot.result["official_qualified"] is False
+
+@pytest.mark.parametrize("brackets", [
+    b"<playoffBrackets/>",
+    MFL_BRACKETS.replace(b"Champion", b"Gold Trophy"),
+    MFL_BRACKETS.replace(b"Toilet Bowl Winner", b"Division Championship"),
+])
+def test_mfl_standings_projection_without_identifiable_bracket(feature, mfl_provider, brackets):
+    app, _, user, _, league, *_ = feature
+    mfl_provider.get_playoff_brackets.side_effect = None
+    mfl_provider.get_playoff_brackets.return_value = brackets.replace(b'startWeek="3"', b'startWeek="6"')
+    mfl_provider.get_league_info.return_value = re.sub(
+        rb' precision="3"|<franchises.*?</franchises>', b'', mfl_provider.get_league_info.return_value
+    )
+    browser = sign_in(app, user)
+    headers = csrf(browser)
+    assert run(browser, headers, start(browser, headers), "mfl", league)["ok"]
+    with app.app_context():
+        snapshot = PlayoffProjectionSnapshot.query.one()
+        assert snapshot.result["top2"] == 1 and snapshot.result["rules"]["spots"] is None
+
+
+def test_legacy_projection_is_hidden_and_recalculated(feature):
+    app, _, user, league, *_ = feature
+    browser = sign_in(app, user)
+    headers = csrf(browser)
+    assert run(browser, headers, start(browser, headers), "sleeper", league)["ok"]
+    with app.app_context():
+        snapshot = PlayoffProjectionSnapshot.query.one()
+        snapshot.model_version = "1"
+        snapshot.result = {"probability": 1}
+        db.session.commit()
+    page = browser.get("/leagues").get_data(as_text=True)
+    assert "Refresh required" in page
+    assert "0 of 3 current-season leagues" in page
+    assert run(browser, headers, start(browser, headers), "sleeper", league)["ok"]
+    page = browser.get("/leagues").get_data(as_text=True)
+    assert "1 of 3 current-season leagues" in page
+    assert "Top 6 totals cover 0 leagues" in page
+    for sort_key in ("top2", "top6", "finalRank"):
+        assert f'data-playoff-sort="{sort_key}"' in page
+    assert "Overall standings distribution" in page
+
+
+def test_sleeper_custom_postseason_with_bye_contributes_to_portfolio(feature):
+    app, provider, user, league, *_ = feature
+    payload = provider.get_league.return_value
+    payload["total_rosters"] = 7
+    payload["settings"].update(playoff_type=7, playoff_seed_type=9, playoff_teams=5, divisions=3)
+    provider.get_league_rosters.return_value.append({
+        "roster_id": 7,
+        "settings": {"wins": 0, "losses": 0, "ties": 0, "fpts": 210, "fpts_decimal": 0},
+    })
+    provider.get_matchups.side_effect = lambda _, week: sleeper_matchups(week) + [
+        {"roster_id": 7, "matchup_id": None, "points": 50 + week if week <= 4 else 0}
+    ]
+    browser = sign_in(app, user)
+    headers = csrf(browser)
+    assert run(browser, headers, start(browser, headers), "sleeper", league)["ok"]
+    with app.app_context():
+        result = PlayoffProjectionSnapshot.query.one().result
+        assert result["top6_applicable"]
+        assert result["top2"] <= result["top6"]
+        assert len(result["distribution"]) == 7
+        assert sum(result["distribution"]) == pytest.approx(1)
+        assert PlayoffFutureMatchup.query.filter_by(matchup_type="bye").count() == 3
+    page = browser.get("/leagues").get_data(as_text=True)
+    assert f'{result["top6"]:.1f} expected Top 6' in page
+    assert f'{result["outside_top6"]:.1f} expected outside Top 6' in page
+    assert "Top 6 totals cover 1 leagues" in page

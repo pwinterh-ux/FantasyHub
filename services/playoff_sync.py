@@ -1,5 +1,5 @@
 """Persist bounded refresh steps and calculate projections from verified inputs."""
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import timedelta
 from decimal import Decimal
 from hashlib import sha256
@@ -19,15 +19,15 @@ from services.mfl_client import MFLClient
 from services.mfl_results import parse_schedule
 from services.performance_results import COMPLETE, ProviderError, positive_int
 from services.playoff_rules import (
-    BRACKET, HISTORY, SCHEDULE, SETTINGS, STANDINGS, UNSUPPORTED, ProjectionError,
+    HISTORY, SCHEDULE, SETTINGS, STANDINGS, UNSUPPORTED, ProjectionError,
     mfl_bracket_settings, mfl_official_seeds, mfl_settings, mfl_standings,
     sleeper_official_field, sleeper_rules, sleeper_settings_subset, sleeper_standings,
-    validate_sleeper_boundary, validate_sleeper_rules,
+    validate_sleeper_boundary,
 )
-from services.playoff_schedule import mfl_schedule, sleeper_schedule
+from services.playoff_schedule import mfl_regular_season, mfl_schedule, sleeper_schedule
 from services.playoff_simulation import (
     DEFAULT_SIMULATIONS, MIN_HISTORY, MODEL_VERSION, Game, Rules, Standing,
-    estimate_strength, simulate, standing_key,
+    estimate_strength, final_outcomes, simulate, standing_key,
 )
 from services.sleeper_results import parse_matchups
 
@@ -137,9 +137,14 @@ def _provider_data(user, league, batch, asset_inputs, saved_settings):
         completed = min(cutoff, rules.last_week)
         validate_sleeper_boundary(standings, rules, provider, completed)
         if completed == rules.last_week:
-            field = sleeper_official_field(client.get_playoff_bracket(league.external_id), standings.keys(), rules.spots)
+            field = None
+            if rules.spots:
+                try:
+                    field = sleeper_official_field(client.get_playoff_bracket(league.external_id),
+                                                   standings.keys(), rules.spots)
+                except perf.PROVIDER_FAILURES:
+                    pass  # The winners bracket is supplemental.
             return rules, provider, standings, [], field, {}
-        validate_sleeper_rules(rules, provider)
         games = []
         if asset_inputs and completed < (asset_inputs["week"] or 0) <= rules.last_week:
             try:
@@ -154,23 +159,28 @@ def _provider_data(user, league, batch, asset_inputs, saved_settings):
     settings = mfl_settings(client.get_league_info(external, cookie, bounded=True), external)
     standings = mfl_standings(client.get_standings(external, cookie, bounded=True, all_columns=True),
                               settings, league.team_id)
-    bracket, spots = mfl_bracket_settings(client.get_playoff_brackets(external, cookie), settings.end + 1,
-                                         len(settings.teams))
-    provider = {"source": "MFL league, leagueStandings and playoffBrackets", "teams": len(settings.teams),
-                "divisions": settings.divisions, "standings_sort": settings.sort, "bracket_id": bracket}
-    # MFL's directional estimate uses winning percentage and points for.
-    rules = Rules(settings.start, settings.end, spots, settings.precision, points_against=False, coin_toss=True)
-    if cutoff >= settings.end:
-        field = mfl_official_seeds(client.get_playoff_brackets(external, cookie, bracket_id=bracket),
-                                   bracket, settings.teams, spots)
-        return rules, provider, standings, [], field, {}
+    teams = standings.keys()
+    provider = {"source": "MFL league and leagueStandings", "teams": len(teams),
+                "divisions": settings.divisions, "standings_sort": settings.sort}
     xml = client.get_schedule(external, cookie, bounded=True)
-    games, records = mfl_schedule(xml, settings.teams, range(settings.start, settings.end + 1), cutoff)
+    start, end = mfl_regular_season(xml, settings.start, settings.end)
+    rules = Rules(start, end, precision=settings.precision)
+    completed = min(cutoff, end)
+    games, records = mfl_schedule(xml, teams, range(start, end + 1), completed)
     if any([records[team][outcome] for outcome in "WLT"] != team_row.record
            for team, team_row in standings.items()):
         raise ProjectionError(STANDINGS, "MFL standings and finalized schedule results use different cutoffs.")
-    history = parse_schedule(xml, cutoff, league.team_id, settings.teams)
-    return rules, provider, standings, games, None, history
+    field = None
+    try:
+        bracket, spots = mfl_bracket_settings(client.get_playoff_brackets(external, cookie), end + 1, len(teams))
+        rules = replace(rules, spots=spots)
+        if completed == end:
+            field = mfl_official_seeds(client.get_playoff_brackets(external, cookie, bracket_id=bracket),
+                                       bracket, teams, spots)
+    except perf.PROVIDER_FAILURES:
+        pass  # The championship bracket is supplemental.
+    history = {} if completed == end else parse_schedule(xml, completed, league.team_id, teams)
+    return rules, provider, standings, games, field, history
 
 
 def _failure(config, exc, fallback=SETTINGS):
@@ -179,7 +189,9 @@ def _failure(config, exc, fallback=SETTINGS):
     else:
         http_status = getattr(getattr(exc, "response", None), "status_code", None)
         config.status = fallback
-        if http_status == 429:
+        if http_status in (401, 403):
+            config.error = "The provider rejected this connection. Reconnect the league and refresh."
+        elif http_status == 429:
             config.error = "The provider rate limited this league. Try again shortly."
         elif isinstance(exc, ProviderError):
             config.error = str(exc)
@@ -208,18 +220,20 @@ def _snapshot(config, result, input_key, history_at, status):
     config.error = None
 
 
-def _official(config, standings, field):
+def _final(config, standings, field):
     own = config.team_id
-    status = "clinched" if own in field else "eliminated"
-    result = {"probability": float(own in field), "seed": field.get(own), "distribution": None,
-              "record": standings[own].record, "rank": None, "games": [], "simulations": 0}
-    _snapshot(config, result, sha256(json.dumps(field, sort_keys=True).encode()).hexdigest(), None, status)
+    result = final_outcomes(standings, own)
+    if field is not None:
+        result.update(official_qualified=own in field, official_seed=field.get(own))
+    data = [MODEL_VERSION, config.rules, config.standings, field]
+    key = sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+    _snapshot(config, result, key, None, "final")
 
 
 def mark_cutoff_unavailable(leagues, season, message):
     Configuration.query.filter(
         Configuration.season == season, _connection_filter(Configuration, leagues),
-        Configuration.status.in_(("ready", "clinched", "eliminated")),
+        Configuration.status.in_(("ready", "final")),
     ).update({Configuration.status: SETTINGS, Configuration.error: message}, synchronize_session=False)
     db.session.commit()
 
@@ -272,8 +286,8 @@ def setup(user, league, batch):
     config.standings, config.verified, config.refreshed_at = encoded, True, now
     if league.platform == "mfl" or not resume:
         _save_games(config.id, games, now)
-    if field is not None:
-        _official(config, standings, field)
+    if completed == rules.last_week:
+        _final(config, standings, field)
         db.session.commit()
         return {"ok": True, "done": True}
     if completed - rules.start_week + 1 < current_app.config.get("PLAYOFF_MIN_HISTORY", MIN_HISTORY):
@@ -320,7 +334,8 @@ def refresh_week(user, league, batch, week):
             games = sleeper_schedule(payload, week, known)
         else:
             data = parse_matchups(payload, week, league.team_id, known,
-                                  {"teams": len(known), "median": rules.median, "playoff_start": rules.last_week + 1})
+                                  {"teams": len(known), "median": rules.median, "playoff_start": rules.last_week + 1,
+                                   "regular_season_byes": True})
     except perf.PROVIDER_FAILURES as exc:
         # A failed history week can still leave sufficient verified scoring.
         db.session.rollback()
@@ -356,7 +371,9 @@ def _history(league, rules, completed, standings):
 
 
 def _input_key(rules, standings, games, history, completed, count, minimum):
-    data = [MODEL_VERSION, asdict(rules), _encode_standings(standings),
+    scoring = (rules.start_week, rules.last_week, rules.precision, rules.median)
+    team_inputs = {team: [row.record, str(row.points_for)] for team, row in standings.items()}
+    data = [MODEL_VERSION, scoring, team_inputs,
             [asdict(game) for game in games], {team: {week: str(points) for week, points in weeks.items()}
                                               for team, weeks in history.items()}, completed, count, minimum]
     return sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -373,6 +390,11 @@ def finish(user, league, batch):
     if {game.week for game in games} != set(range(completed + 1, rules.last_week + 1)):
         return _failure(config, ProjectionError(SCHEDULE, "One or more remaining regular-season weeks are missing a complete schedule."))
     history, coverage = _history(league, rules, completed, standings)
+    if rules.precision is None:
+        scores = [row.points_for for row in standings.values()]
+        scores.extend(value for weeks in history.values() for value in weeks.values())
+        precision = max(0, *(-value.normalize().as_tuple().exponent for value in scores))
+        rules = replace(rules, precision=precision)
     history_at = max(coverage.values(), default=None)
     total_weeks = completed - rules.start_week + 1
     points_differ = all(len(weeks) == total_weeks for weeks in history.values()) and any(
@@ -389,7 +411,8 @@ def finish(user, league, batch):
     count = current_app.config.get("PLAYOFF_SIMULATIONS", DEFAULT_SIMULATIONS)
     key = _input_key(rules, standings, games, history, completed, count, minimum)
     existing = db.session.get(Snapshot, config.id)
-    if existing and existing.team_id == league.team_id and existing.input_key == key:
+    if (existing and existing.team_id == league.team_id and existing.input_key == key
+            and existing.model_version == MODEL_VERSION and "top2" in (existing.result or {})):
         _snapshot(config, existing.result, key, history_at, "ready")
         db.session.commit()
         return {"ok": True}
@@ -407,10 +430,10 @@ def finish(user, league, batch):
     latest, latest_coverage = _history(league, rules, completed, standings)
     if latest_coverage != coverage or latest != history or config.asset_inputs_at != assets_at:
         return _failure(config, ProjectionError(SETTINGS, "League inputs changed during calculation. Refresh again."))
-    own_key = standing_key(standings[league.team_id], rules)
+    own_key = standing_key(standings[league.team_id])
     result.update(
         current_record=standings[league.team_id].record,
-        current_rank=1 + sum(standing_key(row, rules) > own_key for row in standings.values()),
+        current_rank=1 + sum(standing_key(row) > own_key for row in standings.values()),
         history_weeks=strengths[league.team_id].weeks,
         points_differ=points_differ,
     )
@@ -438,6 +461,11 @@ def cached_projections(leagues, season):
     result = {}
     for league in leagues:
         key = (league.platform, league.id)
+        if not league.team_id:
+            result[f"{league.platform}-{league.id}"] = {
+                "status": STANDINGS, "message": "The connected team could not be identified. Reconnect the league.",
+            }
+            continue
         if key not in by_connection:
             continue
         row, snap = by_connection[key]
@@ -445,7 +473,12 @@ def cached_projections(leagues, season):
             continue
         preference = preferences.get(key)
         entry = {"status": row.status, "message": row.error, "strategy": preference.strategy if preference else "neutral"}
-        if snap and snap.team_id == league.team_id:
+        if snap and snap.team_id == league.team_id and (
+            snap.model_version != MODEL_VERSION or "top2" not in (snap.result or {})
+        ):
+            if row.status in ("ready", "final", "clinched", "eliminated"):
+                entry.update(status="recalculate", message="Refresh projections to calculate overall standings.")
+        elif snap and snap.team_id == league.team_id:
             ready = snap.status == "ready"
             history_at = snap.input_freshness["history"]
             rules = snap.result["rules"]
@@ -453,7 +486,7 @@ def cached_projections(leagues, season):
             latest = max((stamp for week, stamp in updates.items() if rules["start_week"] <= week <= snap.completed_week),
                          default=None)
             last_week = rules["last_week"]
-            stale = (row.status != snap.status or snap.model_version != MODEL_VERSION
+            stale = (row.status != snap.status
                      or (row.asset_inputs_at and row.asset_inputs_at > snap.calculated_at)
                      or (league.synced_at and league.synced_at > snap.calculated_at)
                      or (ready and (now - snap.calculated_at > STALE_AFTER
@@ -461,7 +494,7 @@ def cached_projections(leagues, season):
                                     or latest and latest.isoformat() > (history_at or ""))))
             games = [{**game, "name": league.names.get(game["opponent"])} for game in snap.result["games"]]
             entry.update(result={**snap.result, "games": games}, stale=bool(stale), calculated=snap.calculated_at,
-                         cutoff=snap.completed_week, official=snap.status if not ready else None,
+                         cutoff=snap.completed_week, final=snap.status == "final",
                          rules=rules)
         result[f"{league.platform}-{league.id}"] = entry
     return result

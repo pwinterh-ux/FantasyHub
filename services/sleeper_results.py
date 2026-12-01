@@ -72,6 +72,8 @@ def parse_matchups(payload, week, own_id, known_ids, settings):
                  if rid != own_id and positive_int(row.get("matchup_id")) == positive_int(mid)]
     if mid is None and postseason:
         result.status, result.note = BYE, "No scheduled postseason contest."
+    elif settings.get("regular_season_byes") and "matchup_id" in own and mid is None:
+        result.status, result.note = BYE, "Scheduled bye."
     elif mid is None:
         result.status, result.note = UNAVAILABLE, "Sleeper did not identify a regular-season opponent."
     elif len(opponents) > 1 or not positive_int(mid):

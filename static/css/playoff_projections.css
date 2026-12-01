@@ -39,3 +39,14 @@
 .playoff-distribution td:nth-child(2) { width: 55%; }
 .playoff-distribution meter { width: 100%; }
 .playoff-progress { margin: .4rem 0; }
+
+.playoff-outcome-bar {
+    display: flex;
+    height: 0.65rem;
+    border-radius: 0.3rem;
+    overflow: hidden;
+}
+
+.playoff-outcome-bar .playoff-high { background: #30845e; }
+.playoff-outcome-bar .playoff-medium { background: #bd8932; }
+.playoff-outcome-bar .playoff-low { background: #a34f50; }

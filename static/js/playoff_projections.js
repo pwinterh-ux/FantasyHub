@@ -28,7 +28,7 @@
       if (!plan.jobs.length) return plan.message;
       let issues = 0;
       for (const [index, job] of plan.jobs.entries()) {
-        const message = `Updating playoff odds for ${job.name} (${index + 1}/${plan.jobs.length})`;
+        const message = `Updating projections for ${job.name} (${index + 1}/${plan.jobs.length})`;
         const step = (action, week) => post(job.url, { refresh_token: plan.refresh_token, step: action, week });
         update(`${message}…`);
         try {
@@ -59,7 +59,7 @@
       }
       return issues
         ? `Playoff refresh finished with ${issues} of ${plan.jobs.length} leagues unavailable. See the league rows for details.`
-        : 'Playoff odds updated.';
+        : 'Projections updated.';
     } finally {
       running = false;
       if (button) button.disabled = false;
@@ -87,9 +87,11 @@
       document.querySelector('#leagues-tbody').querySelectorAll('.league-row').forEach((row) => {
         const latest = updated.querySelector(`[data-league-row="${CSS.escape(row.dataset.leagueRow)}"]`);
         if (!latest) return;
-        row.querySelector('.playoff-cell').replaceWith(latest.querySelector('.playoff-cell'));
-        row.querySelector('.playoff-seed').replaceWith(latest.querySelector('.playoff-seed'));
-        for (const key of ['odds', 'seed', 'finalRank']) row.dataset[key] = latest.dataset[key];
+        for (const key of ['top2', 'top6', 'finalRank']) {
+          const selector = `[data-projection-cell="${key}"]`;
+          row.querySelector(selector).replaceWith(latest.querySelector(selector));
+          row.dataset[key] = latest.dataset[key];
+        }
       });
       applySort();
     } catch {
@@ -108,7 +110,7 @@
   table.addEventListener('click', (event) => {
     const trigger = event.target.closest('[data-playoff-trigger]');
     if (!trigger) return;
-    const template = trigger.parentElement.querySelector('template');
+    const template = trigger.closest('.league-row').querySelector('[data-projection-cell] template');
     const content = dialog.querySelector('[data-playoff-content]');
     content.replaceChildren(template.content.cloneNode(true));
     content.querySelector('[data-projection-title]').id = 'playoff-dialog-title';
@@ -144,7 +146,7 @@
     if (!sort) return;
     const key = sort.dataset.playoffSort;
     direction = key === sortKey ? (direction === 'ascending' ? 'descending' : 'ascending')
-      : key === 'odds' ? 'descending' : 'ascending';
+      : key === 'finalRank' ? 'ascending' : 'descending';
     sortKey = key;
     table.tHead.querySelector('[aria-sort]')?.removeAttribute('aria-sort');
     sort.closest('th').setAttribute('aria-sort', direction);

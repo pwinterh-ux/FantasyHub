@@ -315,7 +315,7 @@
     <div class="right">
       <a href="#" class="btn-ghost" id="refreshAssetsLink">Refresh Assets</a>
       {% if playoff_summary.leagues %}
-        <button type="button" class="btn-ghost" id="playoff-refresh">Refresh Playoff Odds</button>
+        <button type="button" class="btn-ghost" id="playoff-refresh">Refresh Projections</button>
       {% endif %}
       <a href="{{ url_for('mfl.mfl_config') }}" class="btn-ghost">Add/Delete Leagues</a>
     </div>
@@ -325,21 +325,24 @@
 <div class="tile pad dark" style="margin-top:8px;"
      data-playoff-refresh-url="{{ url_for('leagues.start_playoff_refresh') }}" data-csrf="{{ playoff_csrf }}">
   <div id="playoff-summary">
-    {% if projections and not playoff_summary.coverage %}
-      <p class="playoff-summary playoff-muted">Playoff projection coverage: 0 of {{ playoff_summary.leagues }} current-season leagues.</p>
-    {% elif playoff_summary.coverage %}
+    {% if playoff_summary.leagues %}
       <p class="playoff-summary">
-        <strong>{{ '%.1f'|format(playoff_summary.expected) }} expected playoff teams</strong>
-        <span class="playoff-muted">across {{ playoff_summary.coverage }} of {{ playoff_summary.leagues }} current-season leagues
-          · {{ playoff_summary.bubble }} bubble (20–80%) · {{ playoff_summary.clinched }} clinched · {{ playoff_summary.eliminated }} eliminated</span>
+        <strong>{{ '%.1f'|format(playoff_summary.top2) }} expected Top 2</strong> ·
+        {{ '%.1f'|format(playoff_summary.top6) }} expected Top 6 ·
+        {{ '%.1f'|format(playoff_summary.outside_top6) }} expected outside Top 6
       </p>
-      {% if playoff_summary.contending or playoff_summary.tanking %}
+      <p class="playoff-summary playoff-muted">
+        {{ playoff_summary.coverage }} of {{ playoff_summary.leagues }} current-season leagues have up-to-date projections.
+        Top 6 totals cover {{ playoff_summary.top6_coverage }} leagues with more than six teams.
+      </p>
+      {% if playoff_summary.has_contenders or playoff_summary.has_tankers %}
         <p class="playoff-summary playoff-muted">
-          {% if playoff_summary.contending %}Contending · {{ '%.1f'|format(playoff_summary.contending|sum) }} expected to qualify across {{ playoff_summary.contending|length }} projected{% endif %}
-          {% if playoff_summary.contending and playoff_summary.tanking %} · {% endif %}
-          {% if playoff_summary.tanking %}Tanking · {{ '%.1f'|format(playoff_summary.tanking|sum) }} expected to miss across {{ playoff_summary.tanking|length }} projected{% endif %}
+          {% if playoff_summary.has_contenders %}Contending · {{ '%.1f'|format(playoff_summary.contending_top2) }} expected Top 2 · {{ '%.1f'|format(playoff_summary.contending_top6) }} expected Top 6{% endif %}
+          {% if playoff_summary.has_contenders and playoff_summary.has_tankers %} · {% endif %}
+          {% if playoff_summary.has_tankers %}Tanking · {{ '%.1f'|format(playoff_summary.tanking_outside) }} expected outside Top 6{% endif %}
         </p>
       {% endif %}
+      <p class="playoff-summary playoff-muted">Projections estimate overall regular-season finishing position. Top two and top six are common bye and playoff thresholds. Actual qualification and seeding may differ based on individual league rules.</p>
     {% endif %}
   </div>
   <div id="playoff-progress" class="playoff-progress playoff-muted" role="status" aria-live="polite"></div>
@@ -356,10 +359,9 @@
           <th style="padding:10px;">My Team</th>
           <th style="padding:10px;">Record</th>
           <th style="padding:10px;">Standing</th>
-          <th class="playoff-cell"><button class="playoff-sort" type="button" data-playoff-sort="odds">Playoff Odds ↕</button></th>
-          <th class="playoff-cell"><button class="playoff-sort" type="button" data-playoff-sort="seed">Projected Seed ↕</button>
-            <small><button class="playoff-sort playoff-muted" type="button" data-playoff-sort="finalRank">Sort by projected finish</button></small>
-          </th>
+          <th class="playoff-cell"><button class="playoff-sort" type="button" data-playoff-sort="top2">Top 2 % ↕</button></th>
+          <th class="playoff-cell"><button class="playoff-sort" type="button" data-playoff-sort="top6">Top 6 % ↕</button></th>
+          <th class="playoff-cell"><button class="playoff-sort" type="button" data-playoff-sort="finalRank">Proj. Finish ↕</button></th>
           <th style="padding:10px;">Starters</th>
         </tr>
       </thead>
@@ -368,8 +370,8 @@
           {% set projection = projections.get(league.key, {}) %}
           {% set outcome = projection.get('result') %}
           <tr class="league-row"
-              data-odds="{{ outcome.probability if outcome else '' }}"
-              data-seed="{{ outcome.seed if outcome and outcome.seed else '' }}"
+              data-top2="{{ outcome.top2 if outcome else '' }}"
+              data-top6="{{ outcome.top6 if outcome and outcome.top6_applicable else '' }}"
               data-final-rank="{{ outcome.rank if outcome and outcome.rank is not none else '' }}"
               data-league-row="{{ league.key }}"
               data-platform="{{ league.platform }}"
@@ -399,20 +401,24 @@
             <td style="padding:14px; cursor:pointer;">{{ league.my_team_name or '—' }}</td>
             <td style="padding:14px; cursor:pointer;">{{ league.my_team_record or '—' }}</td>
             <td style="padding:14px; cursor:pointer;">{% if league.my_team_standing is not none %}{{ league.my_team_standing }}{% else %}—{% endif %}</td>
-            <td class="playoff-cell">
-              {% if projection %}
-                <button type="button" class="playoff-trigger{% if outcome %} {{ 'playoff-high' if outcome.probability >= 0.8 else 'playoff-medium' if outcome.probability >= 0.4 else 'playoff-low' }}{% endif %}"
-                        data-playoff-trigger aria-haspopup="dialog" aria-label="Playoff outlook for {{ league.name }}">
-                  {{ playoff_label(projection.official) if projection.official else playoff_percent(outcome.probability) if outcome else playoff_label(projection.status) }}
-                </button>
-                {% if league.platform == 'mfl' and outcome and not projection.official %}<small class="playoff-muted">MFL estimate</small>{% endif %}
-                {% if projection.stale %}<small class="playoff-muted">Stale</small>{% endif %}
-                <template>{{ playoff_details(league, projection) }}</template>
-              {% elif league.season == playoff_season %}
-                <span class="playoff-muted">Awaiting refresh</span>
-              {% else %}—{% endif %}
-            </td>
-            <td class="playoff-seed">{{ outcome.seed if outcome and outcome.seed else '—' }}</td>
+            {% for metric, title in [('top2', 'Top 2'), ('top6', 'Top 6')] %}
+              <td class="playoff-cell" data-projection-cell="{{ metric }}">
+                {% if outcome or (projection and metric == 'top2') %}
+                  {% set chance = outcome[metric] if outcome else none %}
+                  <button type="button" class="playoff-trigger{% if chance is not none and (metric == 'top2' or outcome.top6_applicable) %} {{ 'playoff-high' if chance >= 0.8 else 'playoff-medium' if chance >= 0.4 else 'playoff-low' }}{% endif %}"
+                          data-playoff-trigger aria-haspopup="dialog" aria-label="{{ title }} outlook for {{ league.name }}">
+                    {% if not outcome %}{{ playoff_label(projection.status) }}
+                    {% elif metric == 'top6' and not outcome.top6_applicable %}N/A
+                    {% else %}{{ playoff_percent(chance, not projection.final) }}{% endif %}
+                  </button>
+                  {% if projection.stale %}<small class="playoff-muted">Stale</small>{% endif %}
+                {% elif league.season == playoff_season and metric == 'top2' %}
+                  <span class="playoff-muted">Awaiting refresh</span>
+                {% else %}—{% endif %}
+                {% if projection and metric == 'top2' %}<template>{{ playoff_details(league, projection) }}</template>{% endif %}
+              </td>
+            {% endfor %}
+            <td class="playoff-cell" data-projection-cell="finalRank">{{ '%.1f'|format(outcome.rank) if outcome else '—' }}</td>
             <td style="padding:14px; border-top-right-radius:12px; border-bottom-right-radius:12px; cursor:pointer;">
               <span class="roster-slots" data-raw="{{ league.roster_slots_display or '' }}">{{ league.roster_slots_display or 'Not set' }}</span>
             </td>
