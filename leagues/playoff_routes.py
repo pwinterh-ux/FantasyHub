@@ -17,7 +17,7 @@ from .routes import leagues_bp
 
 
 def _signer():
-    return URLSafeTimedSerializer(current_app.secret_key, salt="playoff-refresh")
+    return URLSafeTimedSerializer(current_app.secret_key, salt=f"playoff-refresh-{playoff_sync.MODEL_VERSION}")
 
 
 @leagues_bp.post("/playoffs/refresh")

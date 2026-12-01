@@ -4,9 +4,9 @@ import pytest
 
 from services.playoff_rules import (
     ProjectionError, mfl_bracket_settings, mfl_official_seeds, mfl_settings, mfl_standings,
-    sleeper_official_field, sleeper_rules, sleeper_standings, validate_sleeper_boundary, validate_sleeper_rules,
+    sleeper_official_field, sleeper_rules, sleeper_standings, validate_sleeper_boundary,
 )
-from services.playoff_schedule import mfl_schedule, sleeper_schedule
+from services.playoff_schedule import mfl_regular_season, mfl_schedule, sleeper_schedule
 
 SEASON = 2050
 
@@ -19,17 +19,16 @@ def sleeper_league(*, start=1, playoff_start=8, completed=4, median=0, divisions
     }}
 
 
-def test_sleeper_rules_detect_median_divisions_and_unsupported_configuration():
-    rules, provider = sleeper_rules(sleeper_league(divisions=2, spots=6, median=1), SEASON)
-    validate_sleeper_rules(rules, provider)
-    assert (rules.last_week, rules.spots, rules.byes, rules.division_winners, rules.median) == (7, 6, 2, True, True)
-    rules, provider = sleeper_rules(sleeper_league(divisions=3, spots=6), SEASON)
-    with pytest.raises(ProjectionError, match="could not be verified"):
-        validate_sleeper_rules(rules, provider)
-    unknown = sleeper_league()
-    del unknown["settings"]["league_average_match"]
-    with pytest.raises(ProjectionError, match="missing settings"):
-        sleeper_rules(unknown, SEASON)
+def test_sleeper_rules_allow_nonstandard_postseason_and_odd_league_size():
+    payload = sleeper_league(divisions=3, spots=5, median=1)
+    payload["total_rosters"] = 7
+    payload["settings"].update(playoff_type=9, playoff_seed_type=9)
+    rules, provider = sleeper_rules(payload, SEASON)
+    assert (rules.last_week, rules.spots, rules.byes, rules.median) == (7, 5, None, True)
+    assert provider["teams"] == 7
+    del payload["settings"]["league_average_match"]
+    with pytest.raises(ProjectionError, match="median scoring"):
+        sleeper_rules(payload, SEASON)
 
 
 def test_sleeper_standings_require_precise_points_and_finalized_boundary():
@@ -103,3 +102,22 @@ def test_mfl_leading_zeros_precise_standings_schedule_byed_and_doubleheaders():
     assert mfl_official_seeds(MFL_BRACKET, bracket, settings.teams, spots) == {"0001": 1, "0002": 2}
     with pytest.raises(ProjectionError, match="complete championship"):
         mfl_official_seeds(MFL_BRACKET.replace(b'franchise_id="0001"', b''), bracket, settings.teams, spots)
+
+def test_explicit_sleeper_bye():
+    rows = [{"roster_id": 1, "matchup_id": None},
+            {"roster_id": 2, "matchup_id": 1}, {"roster_id": 3, "matchup_id": 1}]
+    games = sleeper_schedule(rows, 6, set("123"))
+    assert [(game.home, game.away) for game in games] == [("2", "3"), ("1", None)]
+    del rows[0]["matchup_id"]
+    with pytest.raises(ProjectionError, match="unambiguous schedule"):
+        sleeper_schedule(rows, 6, set("123"))
+
+
+def test_mfl_dates_can_be_inferred_from_explicit_schedule_boundary():
+    schedule = b"""<schedule>
+        <weeklySchedule week="1"><matchup regularSeason="1"/></weeklySchedule>
+        <weeklySchedule week="2"><matchup regularSeason="0"/></weeklySchedule>
+    </schedule>"""
+    assert mfl_regular_season(schedule, None, None) == (1, 1)
+    with pytest.raises(ProjectionError, match="regular-season boundary"):
+        mfl_regular_season(schedule.replace(b'regularSeason="0"', b''), None, None)

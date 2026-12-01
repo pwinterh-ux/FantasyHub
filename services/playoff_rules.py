@@ -24,9 +24,9 @@ class ProjectionError(ProviderError):
 
 @dataclass(frozen=True)
 class MFLSettings:
-    start: int
-    end: int
-    precision: int
+    start: int | None
+    end: int | None
+    precision: int | None
     divisions: dict
     sort: tuple
     teams: set
@@ -49,30 +49,20 @@ def sleeper_rules(payload, season):
     median = nonnegative(settings.get("league_average_match"))
     divisions = nonnegative(settings.get("divisions", 0))
     scored_week = nonnegative(settings.get("last_scored_leg"))
-    if spots == 0:
-        raise ProjectionError(UNSUPPORTED, "This Sleeper league has no playoffs configured.")
-    if (size is None or spots is None or start is None or postseason is None
-            or not 1 <= start < postseason <= LAST_WEEK or median not in (0, 1)
-            or divisions is None or scored_week is None or scored_week > LAST_WEEK):
-        raise ProjectionError(SETTINGS, "Sleeper's export is missing settings needed to verify playoff odds.")
-    byes = {4: 0, 6: 2, 8: 0}.get(spots)
+    if size is None or start is None or postseason is None or not 1 <= start < postseason <= LAST_WEEK:
+        raise ProjectionError(SETTINGS, "Sleeper did not verify the team count or regular-season boundary.")
+    if median not in (0, 1) or scored_week is None or scored_week > LAST_WEEK:
+        raise ProjectionError(SETTINGS, "Sleeper did not verify median scoring or the finalized standings week.")
+    byes = None
+    if str(settings.get("playoff_type")) == "0" and spots and spots <= size:
+        byes = {4: 0, 6: 2, 8: 0}.get(spots)
     provider_settings = {
         "source": "Sleeper league and rosters", "teams": size, "divisions": divisions,
         "last_scored_leg": scored_week, "playoff_seed_type": settings.get("playoff_seed_type"),
         "playoff_type": settings.get("playoff_type"),
     }
-    rules = Rules(start, postseason - 1, spots, median=bool(median), byes=byes,
-                  division_winners=divisions == 2 and spots == 6, coin_toss=True)
-    return rules, provider_settings
-
-
-def validate_sleeper_rules(rules, settings):
-    divisions, size = settings["divisions"], settings["teams"]
-    if (rules.byes is None or rules.spots > size or size % 2 or divisions not in (0, 1, 2)
-            or (divisions == 2 and not rules.division_winners)
-            or str(settings["playoff_seed_type"]) not in {"None", "0"}
-            or str(settings["playoff_type"]) != "0"):
-        raise ProjectionError(UNSUPPORTED, "This Sleeper playoff format or seeding configuration could not be verified.")
+    return Rules(start, postseason - 1, spots if spots and spots <= size else None,
+                 median=bool(median), byes=byes), provider_settings
 
 
 def _split_points(settings, field):
@@ -98,9 +88,9 @@ def sleeper_standings(rosters, provider, own, owner_id):
                 raise ProjectionError(STANDINGS, "The linked team no longer matches Sleeper roster ownership.")
         record = [nonnegative(settings.get(key)) for key in ("wins", "losses", "ties")]
         points_for = _split_points(settings, "fpts")
-        points_against = _split_points(settings, "fpts_against")
+        points_against = _split_points(settings, "fpts_against") or Decimal(0)
         division = positive_int(settings.get("division"))
-        if None in (*record, points_for, points_against):
+        if None in (*record, points_for):
             raise ProjectionError(STANDINGS, "Sleeper standings are missing a record or precise point totals.")
         results[str(rid)] = Standing(*record, points_for, points_against, str(division) if division else None)
     if len(results) != provider["teams"] or own not in results:
@@ -109,15 +99,16 @@ def sleeper_standings(rosters, provider, own, owner_id):
 
 
 def validate_sleeper_boundary(standings, rules, provider, completed):
-    number = max(0, completed - rules.start_week + 1) * (2 if rules.median else 1)
+    weeks = max(0, completed - rules.start_week + 1)
     scored = provider["last_scored_leg"]
-    if (min(scored, rules.last_week) != completed or any(team.games != number for team in standings.values())
-            or sum(team.wins for team in standings.values()) != sum(team.losses for team in standings.values())):
+    minimum = weeks if rules.median else 0
+    maximum = weeks * (2 if rules.median else 1)
+    if (min(scored, rules.last_week) != completed
+            or any(not minimum <= team.games <= maximum for team in standings.values())
+            or not rules.median and sum(team.wins for team in standings.values()) != sum(
+                team.losses for team in standings.values()
+            )):
         raise ProjectionError(STANDINGS, "Sleeper standings and finalized scoring use different week cutoffs. Try again after results settle.")
-    divisions = {team.division for team in standings.values()}
-    if (rules.division_winners and divisions != {"1", "2"}
-            or provider["divisions"] <= 1 and len(divisions - {None}) > provider["divisions"]):
-        raise ProjectionError(SETTINGS, "Sleeper did not verify both division assignments.")
 
 
 def xml_export(payload, tag, status):
@@ -135,16 +126,22 @@ def mfl_settings(payload, external_id):
     start = positive_int(root.get("startWeek"))
     end = positive_int(root.get("lastRegularSeasonWeek"))
     precision = nonnegative(root.get("precision"))
-    franchises = root.find("franchises")
     rows = root.findall("./franchises/franchise")
     divisions = {franchise_id(row.get("id")): row.get("division") for row in rows}
-    if (positive_int(root.get("id")) != positive_int(external_id) or start is None or end is None
-            or not start <= end <= LAST_WEEK or precision not in range(11)
-            or franchises is None or positive_int(franchises.get("count")) != len(divisions)
-            or len(rows) != len(divisions) or None in divisions):
-        raise ProjectionError(SETTINGS, "MFL did not verify the regular-season dates, franchises or scoring precision.")
+    if positive_int(root.get("id")) != positive_int(external_id):
+        raise ProjectionError(SETTINGS, "MFL did not verify the connected league ID.")
+    if ((start is not None and start > LAST_WEEK) or (end is not None and end > LAST_WEEK)
+            or (start is not None and end is not None and start > end)):
+        raise ProjectionError(SETTINGS, "MFL returned inconsistent regular-season dates.")
+    if len(rows) != len(divisions) or None in divisions:
+        divisions = {}
+    if precision not in range(11):
+        precision = None
+    franchises = root.find("franchises")
+    declared_count = positive_int(franchises.get("count")) if franchises is not None else None
+    teams = set(divisions) if declared_count == len(divisions) else set()
     sort = tuple(token for token in (root.get("standingsSort") or "").split(",") if token)
-    return MFLSettings(start, end, precision, divisions, sort, set(divisions))
+    return MFLSettings(start, end, precision, divisions, sort, teams)
 
 
 def mfl_standings(payload, settings, own):
@@ -154,11 +151,11 @@ def mfl_standings(payload, settings, own):
         team = franchise_id(row.get("id"))
         record = (row.get("h2hwlt") or "").strip()
         pf, pa = score(row.get("pf")), score(row.get("pa"))
-        if (team in results or team not in settings.teams or not re.fullmatch(r"[0-9]+-[0-9]+-[0-9]+", record)
-                or pf is None or pa is None):
+        if (team in results or team is None or not re.fullmatch(r"[0-9]+-[0-9]+-[0-9]+", record)
+                or pf is None):
             raise ProjectionError(STANDINGS, "MFL did not return a complete, precise standings row for every franchise.")
-        results[team] = Standing(*map(int, record.split("-")), pf, pa, settings.divisions[team])
-    if results.keys() != settings.teams or own not in results:
+        results[team] = Standing(*map(int, record.split("-")), pf, pa or Decimal(0), settings.divisions.get(team))
+    if own not in results or len(results) < 2 or (settings.teams and results.keys() != settings.teams):
         raise ProjectionError(STANDINGS, "MFL standings are missing a franchise or the linked team.")
     return results
 

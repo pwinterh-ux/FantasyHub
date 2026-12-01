@@ -6,7 +6,7 @@ from math import floor, lcm, sqrt
 from random import Random
 from statistics import fmean
 
-MODEL_VERSION = "1"
+MODEL_VERSION = "2"
 DEFAULT_SIMULATIONS = 10_000
 MIN_HISTORY = 4
 HALF_LIFE = 4
@@ -16,13 +16,10 @@ HALF_LIFE = 4
 class Rules:
     start_week: int
     last_week: int
-    spots: int
-    precision: int = 2
+    spots: int | None = None
+    precision: int | None = 2
     median: bool = False
     byes: int | None = None
-    points_against: bool = True
-    division_winners: bool = False
-    coin_toss: bool = False
 
 
 @dataclass(frozen=True)
@@ -89,11 +86,10 @@ def estimate_strength(history, cutoff, minimum=MIN_HISTORY, half_life=HALF_LIFE)
     return strengths
 
 
-def standing_key(standing, rules):
+def standing_key(standing):
     return (
         Fraction(2 * standing.wins + standing.ties, 2 * max(standing.games, 1)),
         standing.points_for,
-        standing.points_against if rules.points_against else 0,
     )
 
 
@@ -106,19 +102,32 @@ def _record_tenths(record, games):
     return [value / 10 for value in units]
 
 
-def _division_seeds(order, keys, divisions, own_index):
-    winners = {}
-    for index in order:
-        division = divisions[index]
-        leader = winners.setdefault(division, index)
-        if leader != index and keys[leader] == keys[index]:
-            return None
-    division_winners = set(winners.values())
-    ordered = [i for i in order if i in division_winners] + [i for i in order if i not in division_winners]
-    own_is_winner = own_index in division_winners
-    tied = [position for position, index in enumerate(ordered)
-            if keys[index] == keys[own_index] and (index in division_winners) == own_is_winner]
-    return tied[0], len(tied)
+def rank_outcomes(distribution):
+    top2 = 1.0 if len(distribution) <= 2 else min(1.0, sum(distribution[:2]))
+    top6 = 1.0 if len(distribution) <= 6 else min(1.0, sum(distribution[:6]))
+    return {
+        "distribution": distribution,
+        "rank": sum(rank * chance for rank, chance in enumerate(distribution, 1)),
+        "top2": top2,
+        "top6": top6,
+        "third_to_sixth": top6 - top2,
+        "outside_top6": 1 - top6,
+        "top6_applicable": len(distribution) > 6,
+    }
+
+
+def final_outcomes(standings, own):
+    keys = [standing_key(row) for row in standings.values()]
+    own_key = standing_key(standings[own])
+    better = sum(key > own_key for key in keys)
+    equal = keys.count(own_key)
+    distribution = [0.0] * len(keys)
+    distribution[better:better + equal] = [1 / equal] * equal
+    record = standings[own].record
+    return {
+        **rank_outcomes(distribution), "record": record, "current_record": record,
+        "current_rank": better + 1, "games": [], "simulations": 0,
+    }
 
 
 def simulate(standings, strengths, games, rules, own, *, count=DEFAULT_SIMULATIONS, seed=None):
@@ -128,19 +137,23 @@ def simulate(standings, strengths, games, rules, own, *, count=DEFAULT_SIMULATIO
     teams = sorted(standings)
     own_index = teams.index(own)
     indexes = {team: index for index, team in enumerate(teams)}
-    scale = 10 ** rules.precision
-    parameters = [(strengths[team].mean * scale, strengths[team].deviation * scale) for team in teams]
+    scale = 10 ** max(rules.precision, *(-row.points_for.as_tuple().exponent for row in standings.values()))
+    scoring_scale = 10 ** rules.precision
+    score_unit = scale // scoring_scale
+    parameters = [(strengths[team].mean * scoring_scale, strengths[team].deviation * scoring_scale)
+                  for team in teams]
     wins = [standings[team].wins for team in teams]
     ties = [standings[team].ties for team in teams]
     points = [int(standings[team].points_for * scale) for team in teams]
-    against = [int(standings[team].points_against * scale) for team in teams]
     contests = [standings[team].games for team in teams]
-    divisions = [standings[team].division for team in teams]
     by_week = {}
     own_games = []
+    own_byes = []
     for game in games:
         matches = by_week.setdefault(game.week, [])
         if game.away is None:
+            if game.home == own:
+                own_byes.append({"week": game.week, "opponent": None, "probability": None})
             continue
         home, away = indexes[game.home], indexes[game.away]
         position = None
@@ -157,20 +170,18 @@ def simulate(standings, strengths, games, rules, own, *, count=DEFAULT_SIMULATIO
     factors = [common // total for total in denominators]
     indices = range(len(teams))
     score_week = Random(seed).gauss
-    seed_counts = [0.0] * (rules.spots + 1)
+    rank_counts = [0.0] * len(teams)
     matchup_wins = [0] * len(own_games)
-    win_total = tie_total = rank_total = valid = 0
+    win_total = tie_total = 0
     for _ in range(count):
-        w, t, pf, pa = wins.copy(), ties.copy(), points.copy(), against.copy()
+        w, t, pf = wins.copy(), ties.copy(), points.copy()
         win_positions = []
         for matches in by_week.values():
             scores = [round(score_week(mean, stdev)) for mean, stdev in parameters]
             for index, value in enumerate(scores):
-                pf[index] += value
+                pf[index] += value * score_unit
             for home, away, position in matches:
                 left, right = scores[home], scores[away]
-                pa[home] += right
-                pa[away] += left
                 if left == right:
                     t[home] += 1
                     t[away] += 1
@@ -185,51 +196,28 @@ def simulate(standings, strengths, games, rules, own, *, count=DEFAULT_SIMULATIO
                 for index, value in enumerate(scores):
                     w[index] += 2 * value > middle
                     t[index] += 2 * value == middle
-        keys = [((2 * w[i] + t[i]) * factors[i], pf[i], pa[i] if rules.points_against else 0) for i in indices]
+        keys = [((2 * w[i] + t[i]) * factors[i], pf[i]) for i in indices]
         own_key = keys[own_index]
         better = sum(key > own_key for key in keys)
         equal = keys.count(own_key)
-        if rules.division_winners:
-            order = sorted(indices, key=keys.__getitem__, reverse=True)
-            seed_range = _division_seeds(order, keys, divisions, own_index)
-            if seed_range is None:
-                continue
-            better_seed, equal_seeds = seed_range
-        else:
-            better_seed, equal_seeds = better, equal
-        if equal > 1 and not rules.coin_toss:
-            continue
-        first_seed = better_seed + 1
-        last_seed = min(better_seed + equal_seeds, rules.spots)
-        share = 1 / equal_seeds
-        for place in range(first_seed, last_seed + 1):
-            seed_counts[place] += share
-        seed_counts[0] += 1 - max(0, last_seed - first_seed + 1) * share
-        valid += 1
-        rank_total += better + (equal + 1) / 2
+        for position in range(better, better + equal):
+            rank_counts[position] += 1 / equal
         win_total += w[own_index]
         tie_total += t[own_index]
         for position in win_positions:
             matchup_wins[position] += 1
-    if not valid or valid < count * 0.99:
-        raise ValueError("Too many simulations ended in unresolved standings or division ties.")
-    distribution = [number / valid for number in seed_counts]
-    likely_seed = max(range(1, rules.spots + 1), key=distribution.__getitem__)
     total = contests[own_index]
-    expected_record = [win_total / valid, (total * valid - win_total - tie_total) / valid, tie_total / valid]
+    expected_record = [win_total / count, (total * count - win_total - tie_total) / count, tie_total / count]
+    matchup_outcomes = [
+        {"week": game.week, "opponent": opponent, "record": standings[opponent].record,
+         "probability": outcome / count}
+        for (game, opponent), outcome in zip(own_games, matchup_wins)
+    ]
     return {
-        "probability": min(1.0, max(0.0, 1 - distribution[0])),
-        "seed": likely_seed if distribution[likely_seed] else None,
-        "distribution": distribution,
+        **rank_outcomes([number / count for number in rank_counts]),
         "record": expected_record,
         "display_record": _record_tenths(expected_record, total),
-        "rank": rank_total / valid,
-        "bye_probability": sum(distribution[1:rules.byes + 1]) if rules.byes is not None else None,
-        "games": [
-            {"week": game.week, "opponent": opponent, "record": standings[opponent].record,
-             "probability": outcome / valid}
-            for (game, opponent), outcome in zip(own_games, matchup_wins)
-        ],
+        "games": sorted(matchup_outcomes + own_byes, key=lambda game: game["week"]),
         "simulations": count,
-        "valid_simulations": valid,
+        "valid_simulations": count,
     }

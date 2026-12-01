@@ -786,14 +786,17 @@ def my_leagues():
     connections = performance_sync.connections(current_user, season)
     projections = cached_projections(connections, season) if connections else {}
     valid = [entry for entry in projections.values() if entry.get("result") is not None and not entry["stale"]]
-    probabilities = [entry["result"]["probability"] for entry in valid]
+    top6_applicable = [entry for entry in valid if entry["result"]["top6_applicable"]]
     summary = {
-        "expected": sum(probabilities), "coverage": len(valid), "leagues": len(connections),
-        "clinched": sum(entry.get("official") == "clinched" for entry in valid),
-        "eliminated": sum(entry.get("official") == "eliminated" for entry in valid),
-        "bubble": sum(0.2 <= chance <= 0.8 for chance in probabilities),
-        "contending": [entry["result"]["probability"] for entry in valid if entry["strategy"] == "contending"],
-        "tanking": [1 - entry["result"]["probability"] for entry in valid if entry["strategy"] == "tanking"],
+        "top2": sum(entry["result"]["top2"] for entry in valid),
+        "top6": sum(entry["result"]["top6"] for entry in top6_applicable),
+        "outside_top6": sum(entry["result"]["outside_top6"] for entry in top6_applicable),
+        "coverage": len(valid), "leagues": len(connections), "top6_coverage": len(top6_applicable),
+        "contending_top2": sum(entry["result"]["top2"] for entry in valid if entry["strategy"] == "contending"),
+        "contending_top6": sum(entry["result"]["top6"] for entry in top6_applicable if entry["strategy"] == "contending"),
+        "tanking_outside": sum(entry["result"]["outside_top6"] for entry in top6_applicable if entry["strategy"] == "tanking"),
+        "has_contenders": any(entry["strategy"] == "contending" for entry in valid),
+        "has_tankers": any(entry["strategy"] == "tanking" for entry in top6_applicable),
     }
     return render_template("my_leagues.html", leagues=rows, playoff_season=season, projections=projections,
                            playoff_summary=summary, playoff_csrf=_csrf_token())
