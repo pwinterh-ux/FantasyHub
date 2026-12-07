@@ -1,6 +1,5 @@
 """Authenticated Performance dashboard and explicit refresh endpoints."""
 from collections import defaultdict
-from hmac import compare_digest
 from secrets import token_hex
 
 from flask import abort, current_app, redirect, render_template, request, session, url_for
@@ -9,6 +8,7 @@ from itsdangerous import BadSignature, URLSafeTimedSerializer
 
 from app import db
 from models import PerformanceSeason, PerformanceWeek, WeeklyMatchupResult, WeeklyTeamScore
+from services.csrf import csrf_token, protect_write
 from services.performance_metrics import Metrics, best_week, build_cell, summarize
 from services.performance_results import LAST_WEEK, positive_int
 from services.performance_sync import (
@@ -25,16 +25,11 @@ def _private_response(response):
 
 
 def _csrf_token():
-    if "performance_csrf" not in session:
-        session["performance_csrf"] = token_hex(32)
-    return session["performance_csrf"]
+    return csrf_token("performance_csrf")
 
 
 def _protect_write():
-    expected = session.get("performance_csrf", "")
-    submitted = request.headers.get("X-CSRF-Token") or request.form.get("csrf_token", "")
-    if not expected or not submitted.isascii() or not compare_digest(expected, submitted):
-        abort(403)
+    protect_write("performance_csrf")
 
 
 def _signed_refresh():

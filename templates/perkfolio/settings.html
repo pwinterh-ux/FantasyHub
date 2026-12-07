@@ -1,0 +1,39 @@
+{% extends "perkfolio/layout.html" %}
+{% from "perkfolio/_ui.html" import csrf %}
+{% block pf_title %}Household{% endblock %}
+{% block panel %}
+<header class="pf-top">
+  <div><p class="pf-product">Perkfolio</p><h1>{{ household.name }}</h1><p class="pf-subtitle">Household members and RosterDash access</p></div>
+  <a class="pf-button pf-secondary" href="{{ url_for('perkfolio.index', household=household.id) }}">Back to activity</a>
+</header>
+<div class="pf-two">
+  <section class="pf-section pf-form-card">
+    <h2>Card owners</h2>
+    <ul class="pf-list">{% for member in members %}<li>{{ member.name }}</li>{% endfor %}</ul>
+    <form class="pf-form" method="post">
+      {{ csrf(token) }}<input type="hidden" name="action" value="member">
+      <label>Member name<input name="name" maxlength="100" required></label>
+      <button class="pf-button">Add member</button>
+    </form>
+  </section>
+  <section class="pf-section pf-form-card">
+    <h2>Shared access</h2>
+    <ul class="pf-list">{% for membership in memberships %}<li>{{ membership.user.username }}</li>{% endfor %}</ul>
+    <form class="pf-form" method="post">
+      {{ csrf(token) }}<input type="hidden" name="action" value="user">
+      <label>Existing RosterDash username<input name="username" maxlength="80" required autocomplete="off"></label>
+      <p class="pf-muted">Adding this account gives it access to view and edit the entire household.</p>
+      <button class="pf-button">Grant access</button>
+    </form>
+  </section>
+</div>
+<details class="pf-section pf-form-card">
+  <summary>Create another household</summary>
+  <form method="post" action="{{ url_for('perkfolio.add_household') }}" class="pf-form">
+    {{ csrf(token) }}
+    <label>Household name<input name="name" maxlength="100" required autocomplete="off"></label>
+    <label>Your display name<input name="member" maxlength="100" required autocomplete="name"></label>
+    <button class="pf-button">Create household</button>
+  </form>
+</details>
+{% endblock %}

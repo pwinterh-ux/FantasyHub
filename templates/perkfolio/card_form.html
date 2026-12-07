@@ -1,0 +1,42 @@
+{% extends "perkfolio/layout.html" %}
+{% from "perkfolio/_ui.html" import csrf, days, rule_versions %}
+{% block pf_title %}Add a card{% endblock %}
+{% block panel %}
+<header class="pf-top">
+  <div><p class="pf-product">Perkfolio</p><h1>Add a card</h1><p class="pf-subtitle">{{ household.name }}</p></div>
+  <a class="pf-button pf-secondary" href="{{ url_for('perkfolio.index', household=household.id) }}">Back to activity</a>
+</header>
+{% if products %}
+<form class="pf-section pf-form-card pf-form" method="post">
+  {{ csrf(token) }}
+  <div class="pf-fields">
+    <label>Card product<select name="product" required>
+      {% for product in products %}<option value="{{ product.id }}">{{ product.name }}</option>{% endfor %}
+    </select></label>
+    <label>Card owner<select name="owner" required>
+      {% for member in members %}<option value="{{ member.id }}">{{ member.name }}</option>{% endfor %}
+    </select></label>
+    <label>Last four digits<input name="last_four" minlength="4" maxlength="4" pattern="[0-9]{4}" inputmode="numeric" required autocomplete="off"></label>
+    <label>Account opened / current card started<input name="opened_on" type="date" required></label>
+    {{ days('closing_day', 'Statement closing day') }}
+    {{ days('due_day', 'Payment due day') }}
+  </div>
+  <details class="pf-advanced">
+    <summary>Advanced dates and account details</summary>
+    <div class="pf-fields">
+      <label>Product effective date<input name="product_started_on" type="date"></label>
+      <label>Reward enrollment date<input name="reward_enrolled_on" type="date"></label>
+      <label>Anniversary override<input name="anniversary_on" type="date"></label>
+      <label>Fee posting override<input name="fee_posted_on" type="date"></label>
+      <label>Current reward balance<input name="balance" inputmode="decimal" placeholder="Optional"></label>
+      <label>Balance as of<input name="balance_as_of" type="date"></label>
+      <label class="pf-wide">Accepted welcome offer<input name="welcome_offer" maxlength="255" placeholder="Optional"></label>
+    </div>
+  </details>
+  <h2>Product earning rules</h2>
+  {{ rule_versions(versions) }}
+  <label class="pf-check"><input type="checkbox" name="accept_rules" value="yes" required> I confirm these catalog rules for this card.</label>
+  <button class="pf-button">Add card</button>
+</form>
+{% else %}<p class="pf-empty">The card catalog is unavailable. Ask the staging operator to run the Perkfolio migration.</p>{% endif %}
+{% endblock %}

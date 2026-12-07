@@ -93,6 +93,9 @@ def create_app():
     # Optional feature flag: keep the legal gate OFF until you add the template
     app.config.setdefault("LEGAL_GATE_ENABLED", False)
 
+    app.config.setdefault("PERKFOLIO_ENABLED", os.getenv("PERKFOLIO_ENABLED", "").lower() in {"1", "true"})
+    app.config.setdefault("PERKFOLIO_REWARD_TOLERANCE", "0.01")
+
     # Optional: cap MFL response body logging length (used by mfl_client)
     app.config.setdefault("MFL_LOG_BODY_CHARS", 5000)
 
@@ -170,6 +173,7 @@ def create_app():
     from tools.routes import bp as tools_bp   # <-- NEW: Tools hub
     from waivers import waivers_bp
     from performance import performance_bp
+    from perkfolio import perkfolio_bp
 
     app.register_blueprint(offers_bp)
     app.register_blueprint(mfl_bp)
@@ -187,6 +191,7 @@ def create_app():
     app.register_blueprint(tools_bp)  # <-- NEW: mounted at /tools
     app.register_blueprint(waivers_bp)
     app.register_blueprint(performance_bp)
+    app.register_blueprint(perkfolio_bp)
 
     # ----- Routes -----
     @app.route("/")

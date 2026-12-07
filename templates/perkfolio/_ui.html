@@ -1,0 +1,55 @@
+{% macro csrf(token) %}<input type="hidden" name="csrf_token" value="{{ token }}">{% endmacro %}
+
+{% macro status(code, labels) %}
+<span class="pf-status pf-status--{{ code }}">{{ labels[code] }}</span>
+{% endmacro %}
+
+{% macro card_nav(card, current) %}
+<nav class="pf-tabs" aria-label="Perkfolio">
+  <a href="{{ url_for('perkfolio.index', household=card.household_id, card=card.id) }}"{% if current == 'activity' %} aria-current="page"{% endif %}>Activity</a>
+  <a href="{{ url_for('perkfolio.reconcile', card_id=card.id) }}"{% if current == 'reconcile' %} aria-current="page"{% endif %}>Reconciliation</a>
+  <a href="{{ url_for('perkfolio.card_rules', card_id=card.id) }}"{% if current == 'rules' %} aria-current="page"{% endif %}>Card rules</a>
+</nav>
+{% endmacro %}
+
+{% macro page_header(card, title, current) %}
+<header class="pf-top">
+  <div>
+    <p class="pf-product">Perkfolio</p>
+    <h1>{{ title }}</h1>
+    <p class="pf-subtitle">{{ card.product.name }} · •••• {{ card.last_four }} · {{ card.owner.name }}</p>
+  </div>
+</header>
+{{ card_nav(card, current) }}
+{% endmacro %}
+
+{% macro days(field, label) %}
+<label>{{ label }}
+  <select name="{{ field }}" required>
+    <option value="">Select day</option>
+    {% for day in range(1, 32) %}<option value="{{ day }}">{{ day }}</option>{% endfor %}
+  </select>
+</label>
+{% endmacro %}
+
+{% macro rule_versions(versions) %}
+<div class="pf-rule-versions">
+  {% for version in versions %}
+    <details{% if loop.first %} open{% endif %}>
+      <summary>{{ version.label }} · effective {{ version.effective_from }}</summary>
+      <ul class="pf-rule-list">
+        {% for rule in version.rules %}
+        <li>
+          <span>{{ rule.label }}
+            {% if rule.effective_from or rule.effective_through %}
+              <small>{{ rule.effective_from or 'Start' }} to {{ rule.effective_through or 'present' }}</small>
+            {% endif %}
+          </span>
+          <strong>{% if rule.component != 'base' %}+{% endif %}{{ rule.multiplier|perkfolio_rate }}×</strong>
+        </li>
+        {% endfor %}
+      </ul>
+    </details>
+  {% endfor %}
+</div>
+{% endmacro %}
