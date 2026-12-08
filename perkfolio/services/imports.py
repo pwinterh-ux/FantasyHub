@@ -6,7 +6,7 @@ from decimal import Decimal
 
 from app import db
 from ..models import CardTransaction, ImportBatch, utcnow
-from ..validation import InputError, fingerprint
+from ..validation import InputError, fingerprint, redact_airline_ticket
 from .reward_engine import calculate
 
 PREVIEW_LIFETIME = timedelta(hours=1)
@@ -28,16 +28,24 @@ def duplicate_candidates(card_id, rows):
         CardTransaction.card_id == card_id,
         CardTransaction.transaction_date.in_({date.fromisoformat(row["transaction_date"]) for row in rows}),
     ).all()
-    exact = {(row.fingerprint, row.occurrence) for row in existing}
+    exact = Counter()
     dates_by_identity = defaultdict(set)
     for row in existing:
-        dates_by_identity[(row.transaction_date.isoformat(), row.merchant, row.kind, str(row.original_amount))].add(
-            row.post_date.isoformat())
+        merchant = redact_airline_ticket(row.merchant)
+        txn_date, post_date = row.transaction_date.isoformat(), row.post_date.isoformat()
+        amount = str(row.original_amount)
+        key = row.fingerprint
+        if merchant != row.merchant:
+            # Compare historical tickets using the masked fingerprint without changing the ledger.
+            other_type = row.source_type.strip().casefold() if row.kind == "other" else None
+            key = fingerprint(txn_date, post_date, merchant, row.kind, amount, other_type)
+        exact[key] += 1
+        dates_by_identity[(txn_date, merchant, row.kind, amount)].add(post_date)
 
     candidates = {}
     for row in rows:
         identity = tuple(row[field] for field in ("transaction_date", "merchant", "kind", "original_amount"))
-        if (row["fingerprint"], row["occurrence"]) in exact:
+        if row["occurrence"] <= exact[row["fingerprint"]]:
             candidates[row["source_row"]] = "Same normalized transaction exists"
         elif dates_by_identity[identity] - {row["post_date"]}:
             candidates[row["source_row"]] = "Same date, merchant and amount with a different post date"

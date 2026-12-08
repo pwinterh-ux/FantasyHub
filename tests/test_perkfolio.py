@@ -5,6 +5,7 @@ from decimal import Decimal
 from hashlib import sha256
 from html import unescape
 from io import BytesIO
+import json
 import os
 from pathlib import Path
 import re
@@ -30,7 +31,7 @@ from perkfolio.models import (
 )
 from perkfolio.services import reconciliation
 from perkfolio.services.reward_engine import calculate
-from perkfolio.validation import MAX_EVIDENCE_ROWS, MAX_EVIDENCE_TEXT, InputError, fingerprint, normalize_merchant
+from perkfolio.validation import MAX_EVIDENCE_ROWS, MAX_EVIDENCE_TEXT, InputError, clean_text, fingerprint, normalize_merchant
 from scripts.migrate_perkfolio import downgrade, migrate
 
 FIXTURES = Path(__file__).with_name("fixtures") / "perkfolio"
@@ -179,6 +180,113 @@ def test_chase_parser_types_amounts_and_merchant_punctuation():
     assert normalize_merchant("Lyft— * Park__112") == "LYFT PARK 112"
     assert all(Decimal(row["eligible_spend"]) == 0 for row in rows if row["kind"] == "payment")
     assert not any("memo" in key.lower() for key in rows[0])
+
+
+@pytest.mark.parametrize("description,masked", [
+    ("UNITED 0167429900240", "UNITED TICKET XXXXXXXXX0240"),
+    ("united0167429900240", "UNITED TICKET XXXXXXXXX0240"),
+    ("United Airlines\t016 742990 0240", "UNITED TICKET XXXXXXXXX0240"),
+    ("AMERICAN AIR0017429900239", "AMERICAN AIR TICKET XXXXXXXXX0239"),
+    ("American  Air 001 7429900239", "AMERICAN AIR TICKET XXXXXXXXX0239"),
+    ("American Airlines\t001742990 0239", "AMERICAN AIR TICKET XXXXXXXXX0239"),
+    ("American0017429900239", "AMERICAN AIR TICKET XXXXXXXXX0239"),
+    ("SOUTHWES 5260000000002", "SOUTHWEST TICKET XXXXXXXXX0002"),
+    ("Southwest  5260000000002", "SOUTHWEST TICKET XXXXXXXXX0002"),
+])
+def test_clean_text_masks_known_airline_tickets(description, masked):
+    assert clean_text(description, "Description", 255, airline_ticket=True) == masked
+    assert clean_text(masked, "Description", 255, airline_ticket=True) == masked
+
+
+@pytest.mark.parametrize("description", [
+    "Airline purchase 0167429900240",
+    "Sample merchant 4111 1111 1111 1111",
+    "Sample merchant 1234567890123456789",
+    "NOTUNITED 0167429900240",
+    "AMERICAN AIR0167429900240",
+    "UNITED 0167429900240123",
+    "UNITED 0167429900240-123",
+    "UNITED 0167429900240 / Ref 4111111111111111",
+])
+def test_airline_ticket_option_still_rejects_possible_full_card_numbers(description):
+    with pytest.raises(InputError, match=r"^Description appears to contain a full card number\.$"):
+        clean_text(description, "Description", 255, airline_ticket=True)
+
+
+def test_airline_ticket_import_masks_and_matches_across_sources(app, ledger, caplog):
+    browser, token, household, card = ledger
+    csv_data = extra_activity(
+        "1234,12/06/2026,12/07/2026,UNITED 0167429900240,Travel,Sale,-10.00,Discard this memo",
+        "1234,12/06/2026,12/07/2026,AMERICAN AIR0017429900239,Travel,Sale,-20.00,",
+        "1234,12/06/2026,12/07/2026,SOUTHWES 5260000000002,Travel,Sale,-30.00,",
+    )
+    masks = ["UNITED TICKET XXXXXXXXX0240", "AMERICAN AIR TICKET XXXXXXXXX0239", "SOUTHWEST TICKET XXXXXXXXX0002"]
+    numbers = ["0167429900240", "0017429900239", "5260000000002"]
+    response = preview(browser, token, card, csv_data)
+    assert response.status_code == 302
+    page = browser.get(response.location)
+    assert page.status_code == 200
+    with app.app_context():
+        batch = ImportBatch.query.one()
+        assert batch.mapping_version == "chase-activity-v3"
+        assert [row["description"] for row in batch.preview["rows"]] == masks
+        assert [row["merchant"] for row in batch.preview["rows"]] == masks
+        preview_json = json.dumps(batch.preview)
+        assert CardTransaction.query.count() == 0
+    assert "Discard this memo" not in preview_json
+    assert confirm(browser, token, response.location).status_code == 302
+    activity = browser.get(f"/perkfolio?household={household}&card={card}")
+    with app.app_context():
+        assert ImportBatch.query.one().preview is None
+        transactions = CardTransaction.query.order_by(CardTransaction.source_row).all()
+        assert [(row.description, row.merchant) for row in transactions] == [(mask, mask) for mask in masks]
+
+    rewards = """United Airlines  016 7429900240
+Dec 6, 2026
+3x earn
+30 pts
+$10.00
+American Airlines0017429900239
+Dec 6, 2026
+3x earn
+60 pts
+$20.00
+"""
+    reward_page = preview_rewards(browser, token, card, rewards)
+    signed_preview = reward_preview_token(reward_page)
+    signer = URLSafeTimedSerializer(app.secret_key, salt=f"perkfolio.chase-rewards:1:{card}")
+    assert [row[1] for row in signer.loads(signed_preview)] == masks[:2]
+    assert reward_page.data.count(b"Exact transaction date") == 2
+    result = confirm_rewards(browser, token, card, signed_preview, follow_redirects=True)
+    assert "Added 2 · 0 duplicate · 2 matched" in result.get_data(as_text=True)
+    submit_evidence(browser, token, card, "2026-12-06,Southwest 526 0000000002,purchase,30.00,90,3")
+    with app.app_context():
+        matches = RewardMatch.query.order_by(RewardMatch.transaction_id).all()
+        assert ObservedReward.query.count() == len(matches) == 3
+        for match, mask in zip(matches, masks, strict=True):
+            assert match.transaction.merchant == match.evidence.description == match.evidence.merchant == mask
+            assert match.merchant_equal and match.method == "transaction_date"
+
+    assert "/import/" not in preview(browser, token, card, csv_data).location
+    repeated_data = csv_data.replace(b"UNITED 016", b"United Airlines016 ").replace(b"AMERICAN AIR001", b"American001 ")
+    repeated = preview(browser, token, card, repeated_data)
+    duplicate_page = browser.get(repeated.location)
+    assert b"3 duplicate candidates" in duplicate_page.data
+    assert duplicate_page.data.count(b"Same normalized transaction exists") == 3
+    assert confirm(browser, token, repeated.location).status_code == 400
+    second_rewards = preview_rewards(browser, token, card, rewards)
+    assert second_rewards.data.count(b"Duplicate already imported") == 2
+    with app.app_context():
+        assert CardTransaction.query.count() == 3
+
+    rejected = preview(browser, token, card, csv_data.replace(b"UNITED 0167429900240", b"UNITED 4111111111111111"))
+    assert rejected.status_code == 400
+    assert b"Description appears to contain a full card number." in rejected.data
+    visible = "\n".join([preview_json, caplog.text, *(response.get_data(as_text=True) for response in (
+        page, activity, reward_page, result, duplicate_page, rejected,
+    ))])
+    assert all(number not in visible for number in [*numbers, "4111111111111111"])
+    assert all(mask.encode() in page.data and mask.encode() in activity.data for mask in masks)
 
 
 @pytest.mark.parametrize("rewards", [
@@ -522,7 +630,7 @@ def test_full_fixture_import_and_evidence(app, ledger):
         batch = ImportBatch.query.one()
         assert batch.confirmed_at and batch.created_at and batch.preview is None
         assert batch.filename == "activity.csv" and batch.file_hash == sha256(ACTIVITY).hexdigest()
-        assert batch.mapping_version == "chase-activity-v2"
+        assert batch.mapping_version == "chase-activity-v3"
         assert (batch.row_count, batch.imported_count, batch.duplicate_count) == (33, 33, 0)
         assert db.session.execute(text(
             "select typeof(original_amount) from perkfolio_transactions limit 1")).scalar() == "integer"
@@ -832,7 +940,7 @@ def test_catalog_sync_preserves_prior_ledger(app):
             product = CardProduct.query.filter_by(code=definition.code).one()
             expected_unit = "miles" if definition.program == "united-mileageplus" else "points"
             assert (product.program.code, product.program.unit) == (definition.program, expected_unit)
-            assert adapters_for(product).mapping_version == "chase-activity-v2"
+            assert adapters_for(product).mapping_version == "chase-activity-v3"
             version = ProductVersion.query.filter_by(product_id=product.id).one()
             assert (version.label, version.effective_from) == (definition.version, definition.start)
             assert {rule.code for rule in version.rules} == {rule.code for rule in definition.rules}
@@ -1149,7 +1257,7 @@ def test_single_card_csv_fixture_is_verified_and_imported(app, ledger):
     with app.app_context():
         batch = ImportBatch.query.one()
         assert (batch.state, batch.mapping_version, batch.imported_count, batch.preview) == (
-            "confirmed", "chase-activity-v2", 4, None,
+            "confirmed", "chase-activity-v3", 4, None,
         )
         rows = CardTransaction.query.order_by(CardTransaction.source_row).all()
         assert len(rows) == 4
@@ -1272,6 +1380,32 @@ def test_normalized_duplicates_span_both_chase_formats(app, ledger):
         assert CardTransaction.query.count() == 4
 
 
+def test_reexport_of_confirmed_v2_ticket_is_a_duplicate_without_rewriting_it(app, ledger):
+    browser, token, _, card = ledger
+    description = "UNITED 0167429900240"
+    activity = extra_activity(f"1234,12/06/2026,12/07/2026,{description},Travel,Sale,-10.00,")
+    import_csv(browser, token, card, activity)
+    legacy_key = fingerprint("2026-12-06", "2026-12-07", description, "purchase", "-10.00", None)
+    with app.app_context():
+        ImportBatch.query.one().mapping_version = "chase-activity-v2"
+        transaction = CardTransaction.query.one()
+        transaction.description = transaction.merchant = description
+        transaction.fingerprint = legacy_key
+        db.session.commit()
+
+    repeated = preview(browser, token, card, activity.replace(b"UNITED 016", b"United  016 "))
+    page = browser.get(repeated.location)
+    assert b"1 duplicate candidates" in page.data and b"Same normalized transaction exists" in page.data
+    assert b"UNITED TICKET XXXXXXXXX0240" in page.data and description.encode() not in page.data
+    assert confirm(browser, token, repeated.location).status_code == 400
+    with app.app_context():
+        transaction = CardTransaction.query.one()
+        assert transaction.description == transaction.merchant == description
+        assert transaction.fingerprint == legacy_key
+        batch = ImportBatch.query.filter_by(state="confirmed").one()
+        assert batch.mapping_version == "chase-activity-v2" and batch.imported_count == 1
+
+
 def test_import_error_recovers_card_context_without_batch(app, ledger):
     browser, token, household, card = ledger
     invalid = preview(browser, token, card, SINGLE_CARD, "Chase9639_Activity.csv")
@@ -1311,6 +1445,26 @@ def test_expired_and_old_version_previews_link_to_reupload(app, ledger):
         db.session.commit()
     result = browser.get(live.location)
     assert result.status_code == 410 and b"Try another file" in result.data
+
+
+def test_pending_v2_preview_cannot_be_confirmed(app, ledger):
+    browser, token, _, card = ledger
+    path = preview(browser, token, card, ACTIVITY).location
+    page = browser.get(path)
+    signature = re.search(rb'name="candidates" value="([a-f0-9]+)"', page.data)[1].decode()
+    payload = dict(csrf_token=token, action="confirm", rows=[2], candidates=signature,
+                   preview_token=reward_preview_token(page))
+    with app.app_context():
+        ImportBatch.query.one().mapping_version = "chase-activity-v2"
+        db.session.commit()
+
+    for result in (browser.get(path), browser.post(path, data=payload)):
+        assert result.status_code == 410 and b"Upload the file again" in result.data
+    with app.app_context():
+        assert CardTransaction.query.count() == 0
+    import_csv(browser, token, card, ACTIVITY)
+    with app.app_context():
+        assert ImportBatch.query.filter_by(state="confirmed").one().mapping_version == "chase-activity-v3"
 
 
 def add_second_owner(app, browser, token, household):

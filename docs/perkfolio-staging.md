@@ -59,7 +59,9 @@ Open **Import transactions** from the card list or the selected-card Activity ac
 | Card omitted with a noncanonical filename | Review the named product, last four, and owner, then check **I confirm this single-card Chase export belongs to this card** before confirming. |
 | Any export with a canonical filename for a different card | Upload is rejected. Select the correct card or choose another file. |
 
-Review the normalized rows and duplicate candidates, then select **Confirm import**. File hashes and normalized fingerprints are scoped to the card. A repeated confirmed file is idempotent, and overlapping exports in either format are flagged by their normalized rows. An upload error stays on the same card's import page with **Try another file**, **Return to card activity**, **Match rewards**, **Card rules**, and **Manage card**. A correctable confirmation error keeps the preview open. Uploaded bytes and Memo values are discarded. Phase 1.2.1 records new imports as `chase-activity-v2`.
+Review the normalized rows and duplicate candidates, then select **Confirm import**. File hashes and normalized fingerprints are scoped to the card. A repeated confirmed file is idempotent, and overlapping exports in either format are flagged by their normalized rows. An upload error stays on the same card's import page with **Try another file**, **Return to card activity**, **Match rewards**, **Card rules**, and **Manage card**. A correctable confirmation error keeps the preview open. Uploaded bytes and Memo values are discarded. New imports use `chase-activity-v3`. Re-upload any pending preview created under an older mapping. Confirmed imports retain their descriptions, calculations, and matches. This change requires no schema migration.
+
+Perkfolio masks 13-digit ticket numbers when the description pairs a recognized carrier with its ticket-stock prefix. United uses `016`, American (including American Air and American Airlines) uses `001`, and Southwest (including Chase's `SOUTHWES` abbreviation) uses `526`. The same ticket produces the same merchant across CSV imports, pasted Chase rewards, and structured reward evidence. For example, `AMERICAN AIR TICKET XXXXXXXXX0239` keeps the carrier and last four digits. Masking happens before sensitive-number validation, merchant normalization, and fingerprinting, so previews and new ledger entries contain only the masked reference. Possible full card or account numbers elsewhere in the description still cause validation to fail. Duplicate checks also compare masked ticket references against confirmed imports from the older mapping.
 
 ## Match issuer rewards
 
@@ -80,10 +82,9 @@ When a single card is selected, **Import transactions**, **Match rewards**, **Ca
 
 ## Local verification
 
-Run both commands in an environment with the project requirements and pytest installed.
+Run the full suite in an environment with the project requirements and pytest installed.
 
 ```bash
-python -m pytest tests/test_perkfolio.py -q
 python -m pytest -q
 ```
 
@@ -116,6 +117,22 @@ The synthetic fixtures are in `tests/fixtures/perkfolio`. Keep any private expor
 5. Apply filters that produce no rows for a single card. Verify the contextual action bar remains available.
 6. On a synthetic card with a confirmed import, attempt to change its last four without checking the confirmation box. Confirm the change, verify saved ledger results and past import metadata, and test old-versus-new suffix handling. Repeat an owner or balance edit and check the card's management entry.
 7. On a synthetic card with closing day 25, import activity covering two cycles. Save statement evidence for one cycle ending on the 25th, then edit the closing day to 19. Update the saved statement and create a statement for the other historical cycle ending on the 25th. Verify that a new cycle ending on the 19th is accepted, an unrelated date is rejected, and the imported transactions still show the 25th.
+
+### Airline ticket masking checks
+
+1. On a test Ink Preferred ending in 1234, upload `Chase1234_Activity.csv` with synthetic sales such as the following. Check that the preview and confirmed Activity show `UNITED TICKET XXXXXXXXX0240`, `AMERICAN AIR TICKET XXXXXXXXX0239`, and `SOUTHWEST TICKET XXXXXXXXX0002`. Search both pages for the full synthetic numbers and verify they are absent.
+
+   ```csv
+   Transaction Date,Post Date,Description,Category,Type,Amount
+   12/06/2026,12/07/2026,UNITED 0160000000240,Travel,Sale,-10.00
+   12/06/2026,12/07/2026,AMERICAN AIR0010000000239,Travel,Sale,-20.00
+   12/06/2026,12/07/2026,SOUTHWES 5260000000002,Travel,Sale,-30.00
+   ```
+
+2. Paste a rewards entry with the description `United 016 0000000240`, the date `Dec 6, 2026`, `3x earn`, `30 pts`, and `$10.00`, each on a separate line. Verify the same mask and an exact transaction-date match in the preview, then confirm. In **Advanced**, submit `2026-12-06,American Airlines 001 0000000239,purchase,20.00,60,3` and check the American mask and match in the saved evidence.
+3. Re-upload the original CSV and verify it is already imported. Change only the carrier spacing in the file and re-upload. Verify the rows are marked as duplicate candidates and are unselected.
+4. Replace the United description with `United 4111111111111111` and upload again. Verify that the upload is rejected with the full-card-number error and that the error omits the number.
+5. If an unexpired v2 preview was prepared on a test card before updating, try its saved confirmation page. Verify it asks for re-upload, then upload the file to open a new preview. Compare an existing confirmed batch and its ledger with the values recorded before the update.
 8. At desktop and 390px, verify the card list, edit form, import recovery actions, and preview checkbox. Check that the CSV preview table scrolls within its panel.
 
 ## Staging release and rollback

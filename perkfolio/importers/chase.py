@@ -10,7 +10,7 @@ from ..validation import InputError, clean_text, decimal_input, fingerprint, nor
 
 MAX_BYTES = 512 * 1024
 MAX_ROWS = 2000
-MAPPING_VERSION = "chase-activity-v2"
+MAPPING_VERSION = "chase-activity-v3"
 FIELDS = {"Transaction Date", "Post Date", "Description", "Category", "Type", "Amount"}
 OPTIONAL_FIELDS = {"Card", "Memo"}
 FILENAME_DATE = r"(?:[0-9]{8}|[0-9]{4}-[0-9]{2}-[0-9]{2})"

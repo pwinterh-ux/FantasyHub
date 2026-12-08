@@ -9,8 +9,15 @@ from decimal import Decimal
 MONEY = Decimal("0.01")
 RATE = Decimal("0.0001")
 ACCOUNT_NUMBER = re.compile(r"(?<![0-9])(?:[0-9][ -]?){12,18}[0-9](?![0-9])")
-# Airline descriptions can contain 13-digit ticket references with a matching carrier prefix.
-AIRLINE_TICKET = re.compile(r"(?:UNITED 016|SOUTHWEST? 526)[0-9]{10}", re.IGNORECASE)
+# Bind each carrier alias to its ticket stock. The trailing check protects longer digit runs.
+AIRLINE_TICKET = re.compile(
+    r"\b(?:UNITED(?:[ \t]+AIRLINES)?[ \t]*(016)|"
+    r"AMERICAN(?:[ \t]*AIR(?:LINES)?)?[ \t]*(001)|"
+    r"SOUTHWEST?(?:[ \t]+AIRLINES)?[ \t]*(526))"
+    r"((?:[ \t]*[0-9]){10})(?!\w|[ \t-]+[0-9])",
+    re.IGNORECASE,
+)
+AIRLINE_CARRIERS = {"016": "UNITED", "001": "AMERICAN AIR", "526": "SOUTHWEST"}
 DECIMAL_INPUT = re.compile(r"[+-]?[0-9]{1,11}(?:\.[0-9]{1,4})?")
 MAX_EVIDENCE_TEXT = 32_000
 MAX_EVIDENCE_ROWS = 100
@@ -25,13 +32,29 @@ class InputError(ValueError):
     pass
 
 
+def redact_airline_ticket(value):
+    """Mask known airline ticket numbers in normalized descriptions."""
+    def mask(match):
+        united, american, southwest, serial = match.groups()
+        carrier = AIRLINE_CARRIERS[united or american or southwest]
+        last_four = "".join(serial.split())[-4:]
+        return f"{carrier} TICKET XXXXXXXXX{last_four}"
+
+    return AIRLINE_TICKET.sub(mask, value)
+
+
 def clean_text(value, label, length, *, required=True, preserve=False, airline_ticket=False):
     value = value or ""
     if (required and not value.strip()) or len(value) > length or "\x00" in value:
         raise InputError(f"{label} must contain up to {length} characters.")
     normalized = unicodedata.normalize("NFKC", value)
-    ticket_reference = airline_ticket and AIRLINE_TICKET.fullmatch(normalized.strip())
-    if ACCOUNT_NUMBER.search(normalized) and not ticket_reference:
+    if airline_ticket:
+        redacted = redact_airline_ticket(normalized)
+        if redacted != normalized:
+            value = normalized = redacted
+            if len(value) > length:
+                raise InputError(f"{label} must contain up to {length} characters.")
+    if ACCOUNT_NUMBER.search(normalized):
         raise InputError(f"{label} appears to contain a full card number.")
     return value if preserve else value.strip()
 
