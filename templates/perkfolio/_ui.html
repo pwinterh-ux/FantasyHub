@@ -44,6 +44,7 @@
             {% if rule.effective_from or rule.effective_through %}
               <small>{{ rule.effective_from or 'Start' }} to {{ rule.effective_through or 'present' }}</small>
             {% endif %}
+            <small>{{ rule.source }}</small>
           </span>
           <strong>{% if rule.component != 'base' %}+{% endif %}{{ rule.multiplier|perkfolio_rate }}×</strong>
         </li>

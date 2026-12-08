@@ -20,13 +20,16 @@ from sqlalchemy.schema import CreateTable
 
 from app import create_app, db
 from models import User
+from perkfolio.catalog import INK_PREFERRED, PRODUCTS
+from perkfolio.importers.registry import adapters_for
 from perkfolio.importers.chase import MAX_BYTES, parse_activity
 from perkfolio.importers.chase_rewards import parse_rewards_text
 from perkfolio.models import (
-    CardProduct, CardTransaction, EarningRule, Household, HouseholdCard, HouseholdMember, ImportBatch, ObservedReward,
-    ProductVersion, ReconciliationCycle, ReviewItem, RewardMatch, TABLES,
+    CardProduct, CardRuleOverride, CardTransaction, EarningRule, Household, HouseholdCard, HouseholdMember, ImportBatch, ObservedReward,
+    ProductVersion, ReconciliationCycle, ReviewItem, RewardCalculation, RewardComponent, RewardMatch, RewardProgram, TABLES,
 )
 from perkfolio.services import reconciliation
+from perkfolio.services.reward_engine import calculate
 from perkfolio.validation import MAX_EVIDENCE_ROWS, MAX_EVIDENCE_TEXT, InputError, normalize_merchant
 from scripts.migrate_perkfolio import downgrade, migrate
 
@@ -35,6 +38,8 @@ ACTIVITY = (FIXTURES / "chase_activity.csv").read_bytes()
 EVIDENCE = (FIXTURES / "issuer_evidence.csv").read_text()
 CHASE_REWARDS = (FIXTURES / "chase_rewards.txt").read_text()
 REWARD_TRANSACTIONS = (FIXTURES / "chase_rewards_transactions.csv").read_bytes()
+UNITED_REWARDS = (FIXTURES / "united_rewards.txt").read_text()
+UNITED_TRANSACTIONS = (FIXTURES / "united_rewards_transactions.csv").read_bytes()
 CHASE_HEADER = ACTIVITY.splitlines(keepends=True)[0].decode()
 
 
@@ -80,7 +85,7 @@ def create_card(app, browser, token, owner=1, last_four="1234", opened="2020-01-
     with app.app_context():
         household = Household.query.filter_by(name=f"Household {owner}").one()
         member = HouseholdMember.query.filter_by(household_id=household.id).one()
-        product = CardProduct.query.one()
+        product = CardProduct.query.filter_by(code=INK_PREFERRED).one()
         identifiers = household.id, member.id, product.id
     household_id, member_id, product_id = identifiers
     path = f"/perkfolio/households/{household_id}/cards/new"
@@ -114,6 +119,7 @@ def confirm(browser, token, path, *, enabled=False, rows=None):
     if rows is None:
         rows = re.findall(r'name="rows" value="([0-9]+)"[^>]* checked', markup)
     return browser.post(path, data=dict(csrf_token=token, action="confirm", rows=rows, candidates=signature,
+                                        preview_token=reward_preview_token(page),
                                         pre_open="yes" if enabled else ""))
 
 
@@ -186,7 +192,7 @@ def test_chase_rewards_exact_fixture(rewards):
     assert Counter(row["kind"] for row in rows) == {"purchase": 7, "transfer": 1}
     assert rows[0] == {
         "activity_date": date(2026, 11, 27), "description": "Combine points", "merchant": "COMBINE POINTS",
-        "kind": "transfer", "amount": None, "points": Decimal("-4852.00"), "multiplier": None,
+        "kind": "transfer", "amount": None, "points": Decimal("-4852.00"), "multiplier": None, "unit": "points",
     }
     comcast = [row for row in rows if row["merchant"] == "COMCAST XFINITY"]
     assert [row["points"] for row in comcast] == [Decimal("330.00")] * 3
@@ -272,7 +278,7 @@ def test_chase_rewards_preview_confirm_and_repeat(app, ledger):
     assert b"Account transfer" in page.data and b"-4,852.00" in page.data
     assert page.data.count("3× calculated".encode()) == 3
     assert page.data.count("5× calculated".encode()) == 4
-    assert b"Expected-points difference" not in page.data
+    assert b"Expected points difference" not in page.data
     with browser.session_transaction() as session:
         assert dict(session) == original_session
     with app.app_context():
@@ -337,7 +343,7 @@ $10.00
     assert b"Ambiguous match" in page.data and b"No transaction found" in page.data
     assert page.data.count(b"Exact transaction date") == 2
     assert b"Nearby date match" in page.data
-    assert page.data.count(b"Expected-points difference") == 1
+    assert page.data.count(b"Expected points difference") == 1
     result = confirm_rewards(browser, token, card, pending, follow_redirects=True)
     assert "Added 5 · 0 duplicate · 3 matched · 2 unmatched · 0 account activity" in result.get_data(as_text=True)
     assert b"Needs review" in result.data
@@ -391,7 +397,7 @@ def test_chase_rewards_authorization_csrf_and_confirmation_validation(app, ledge
     assert preview_rewards(partner, partner_token, card).status_code == 200
     assert confirm_rewards(partner, partner_token, card, pending).status_code == 400
     signer = URLSafeTimedSerializer(app.secret_key, salt=f"perkfolio.chase-rewards:1:{card}")
-    invalid = signer.dumps([["2026-11-18", "Example Shop", "purchase", "10.00", "NaN", ""]])
+    invalid = signer.dumps([["2026-11-18", "Example Shop", "purchase", "10.00", "NaN", "", "points"]])
     assert b"Enter a valid decimal for observed points" in confirm_rewards(browser, token, card, invalid).data
     with app.app_context():
         assert ObservedReward.query.count() == RewardMatch.query.count() == 0
@@ -449,7 +455,7 @@ def test_activity_pagination_retains_both_filters(ledger):
     assert '<option value="calculated_only" selected>' in second
     previous = unescape(re.search(r'href="([^"]+)">← Previous</a>', second)[1])
     assert parse_qs(urlsplit(previous).query) == {**filters, "page": ["1"]}
-    filter_form = re.search(r'<form[^>]+aria-label="Filter card activity">.*?</form>', second, re.DOTALL)[0]
+    filter_form = re.search(r'<form[^>]+aria-label="Filter household activity">.*?</form>', second, re.DOTALL)[0]
     assert 'name="page"' not in filter_form
 
 
@@ -624,7 +630,7 @@ def test_effective_versions_overrides_and_explicit_recalculation(app, ledger):
         stored = CardTransaction.query.one()
         assert stored.calculation.total == Decimal("40.45")
         original_version = stored.calculation.version_id
-        product = CardProduct.query.one()
+        product = CardProduct.query.filter_by(code=INK_PREFERRED).one()
         new_version = ProductVersion(product_id=product.id, label="Ink Preferred v2", effective_from=date(2026, 11, 1))
         db.session.add(EarningRule(version=new_version, code="base", label="New base", component="base",
                                    multiplier=Decimal("2"), source="Rule test"))
@@ -694,14 +700,14 @@ def test_household_authorization_flag_and_csrf(app, ledger):
 def test_migration_idempotent_and_reversible(app):
     with app.app_context():
         migrate()
-        assert CardProduct.query.count() == 1
-        assert EarningRule.query.count() == 5
+        assert CardProduct.query.count() == 5
+        assert EarningRule.query.count() == 23
         assert User.query.count() == 3
         downgrade()
         tables = inspect(db.engine).get_table_names()
         assert "users" in tables and not any(table.startswith("perkfolio_") for table in tables)
         migrate()
-        assert CardProduct.query.count() == 1
+        assert CardProduct.query.count() == 5
 
 
 def test_chase_decimal_scale_does_not_accept_binary_float():
@@ -746,3 +752,357 @@ def test_incorrect_evidence_can_be_withdrawn_and_corrected(app, ledger):
         assert not reconciliation.active_reviews(card)
         assert ObservedReward.query.filter(ObservedReward.withdrawn_at.is_not(None)).one().withdrawn_by == 1
     assert b"Withdrawn" in browser.get(f"/perkfolio/cards/{card}/reconcile").data
+
+
+def catalog_card(app, browser, token, household, code, suffix, owner_id=None, **overrides):
+    with app.app_context():
+        product_id = CardProduct.query.filter_by(code=code).one().id
+        if owner_id is None:
+            owner_id = HouseholdMember.query.filter_by(household_id=household).order_by(HouseholdMember.id).first().id
+    fields = dict(csrf_token=token, product=product_id, owner=owner_id, last_four=suffix,
+                  opened_on="2020-01-01", closing_day=25, due_day=21, accept_rules="yes")
+    fields.update(overrides)
+    return browser.post(f"/perkfolio/households/{household}/cards/new", data=fields)
+
+
+def added_card(response):
+    assert response.status_code == 302, response.get_data(as_text=True)
+    return int(parse_qs(urlsplit(response.location).query)["card"][0])
+
+
+def test_catalog_sync_preserves_prior_ledger(app):
+    with app.app_context():
+        preferred = CardProduct.query.filter_by(code=INK_PREFERRED).one()
+        preferred_id = preferred.id
+        legacy_rules = {
+            row.id: (row.code, row.multiplier, row.effective_from, row.effective_through, row.source)
+            for row in EarningRule.query.join(ProductVersion).filter(ProductVersion.product_id == preferred_id)
+        }
+        # Reproduce a database provisioned with only the Phase 1 catalog.
+        extra_versions = ProductVersion.query.filter(ProductVersion.product_id != preferred_id)
+        extra_ids = [version.id for version in extra_versions]
+        EarningRule.query.filter(EarningRule.version_id.in_(extra_ids)).delete(synchronize_session=False)
+        extra_versions.delete(synchronize_session=False)
+        CardProduct.query.filter(CardProduct.id != preferred_id).delete(synchronize_session=False)
+        RewardProgram.query.filter_by(code="united-mileageplus").delete()
+        db.session.commit()
+
+    browser, token = login(app)
+    household, card = create_card(app, browser, token, last_four="9639")
+    import_csv(browser, token, card, ACTIVITY.replace(b"1234,", b"9639,"))
+    submit_evidence(browser, token, card)
+    assert browser.post(f"/perkfolio/cards/{card}/rules", data=dict(
+        csrf_token=token, merchant="COMCAST XFINITY TEST", category="phone_internet_cable",
+        rate="3", effective_from="2026-11-01",
+    )).status_code == 302
+    before = browser.get(f"/perkfolio?household={household}&card={card}").get_data(as_text=True)
+    assert "<strong>719.75</strong>" in before and "<strong>0.00</strong>" in before
+
+    def ledger_rows():
+        models = (HouseholdCard, CardRuleOverride, ImportBatch, CardTransaction, RewardCalculation, RewardComponent, ObservedReward,
+                  RewardMatch)
+        return {
+            model: [tuple(getattr(row, column.name) for column in model.__table__.columns)
+                    for row in model.query.order_by(model.id)]
+            for model in models
+        }
+
+    with app.app_context():
+        previous = ledger_rows()
+        assert len(previous[CardTransaction]) == len(previous[RewardCalculation]) == 33
+        assert len(previous[ObservedReward]) == 8 and len(previous[RewardMatch]) == 7
+        migrate()
+        first_ids = {model: [row.id for row in model.query.order_by(model.id)]
+                     for model in (RewardProgram, CardProduct, ProductVersion, EarningRule)}
+        migrate()
+        assert ledger_rows() == previous
+        with pytest.raises(ValueError, match="contains household or ledger data"):
+            downgrade()
+        assert ledger_rows() == previous
+        for model, row_ids in first_ids.items():
+            assert [row.id for row in model.query.order_by(model.id)] == row_ids
+        assert db.session.get(HouseholdCard, card).product_id == preferred_id
+        assert {row.id: (row.code, row.multiplier, row.effective_from, row.effective_through, row.source)
+                for row in EarningRule.query.join(ProductVersion).filter(
+                    ProductVersion.product_id == preferred_id)} == legacy_rules
+        for definition in PRODUCTS:
+            product = CardProduct.query.filter_by(code=definition.code).one()
+            expected_unit = "miles" if definition.program == "united-mileageplus" else "points"
+            assert (product.program.code, product.program.unit) == (definition.program, expected_unit)
+            assert adapters_for(product).mapping_version == "chase-activity-v1"
+            version = ProductVersion.query.filter_by(product_id=product.id).one()
+            assert (version.label, version.effective_from) == (definition.version, definition.start)
+            assert {rule.code for rule in version.rules} == {rule.code for rule in definition.rules}
+            for rule in version.rules:
+                assert isinstance(rule.multiplier, Decimal) and rule.source
+                assert (rule.effective_from or version.effective_from) >= version.effective_from
+        for table in TABLES:
+            assert table.name in str(CreateTable(table).compile(dialect=mysql.dialect()))
+    after = browser.get(f"/perkfolio?household={household}&card={card}").get_data(as_text=True)
+    summary = r'<section class="pf-metrics".*?</section>'
+    assert re.search(summary, before, re.DOTALL)[0] == re.search(summary, after, re.DOTALL)[0]
+
+
+def test_add_household_portfolio(app, ledger):
+    browser, token, household, preferred = ledger
+    settings = f"/perkfolio/households/{household}"
+    assert browser.post(settings, data=dict(csrf_token=token, action="member", name="Second owner")).status_code == 302
+    with app.app_context():
+        second_owner = HouseholdMember.query.filter_by(household_id=household, name="Second owner").one().id
+    form = browser.get(f"{settings}/cards/new").get_data(as_text=True)
+    for product in PRODUCTS:
+        assert product.name in form and product.version in form
+    for label in ("Chase Ultimate Rewards", "United MileagePlus", "Chase activity CSV", "Chase Rewards Activity text",
+                  "Second owner"):
+        assert label in form
+    cards = {preferred}
+    for i, definition in enumerate(PRODUCTS[1:], 2):
+        number = f"120{i}"
+        cards.add(added_card(catalog_card(app, browser, token, household, definition.code, number)))
+        if definition.code in {"chase-freedom-unlimited", "chase-sapphire-preferred"}:
+            cards.add(added_card(catalog_card(app, browser, token, household, definition.code, number, second_owner,
+                                             reward_enrolled_on="2026-01-05", balance="123.45",
+                                             balance_as_of="2026-12-07", welcome_offer="Account offer")))
+            assert catalog_card(app, browser, token, household, definition.code, number, second_owner).status_code == 400
+    assert len(cards) == 7
+    with app.app_context():
+        portfolio = HouseholdCard.query.filter_by(household_id=household).all()
+        assert len({card.reward_account_id for card in portfolio}) == 7
+        assert all(card.reward_account.program_id == card.product.program_id for card in portfolio)
+        second_cards = [card for card in portfolio if card.owner_id == second_owner]
+        assert {card.reward_account.balance for card in second_cards} == {Decimal("123.45")}
+        assert {card.reward_enrolled_on for card in second_cards} == {date(2026, 1, 5)}
+
+    for field, value, expected in (
+        ("owner", 999, 404), ("product", 999, 404), ("last_four", "00ab", 400),
+        ("opened_on", "2026-02-30", 400), ("product_started_on", "03/25/2026", 400),
+        ("reward_enrolled_on", "2026-13-01", 400), ("anniversary_on", "invalid", 400),
+        ("closing_day", 0, 400), ("due_day", 32, 400), ("balance", "500", 400),
+    ):
+        assert catalog_card(app, browser, token, household, INK_PREFERRED, "9898",
+                            **{field: value}).status_code == expected
+    other, other_token = login(app, user=2)
+    assert catalog_card(app, other, other_token, household, INK_PREFERRED, "9898").status_code == 404
+    foreign_household, _ = create_card(app, other, other_token, owner=2)
+    with app.app_context():
+        foreign_owner = HouseholdMember.query.filter_by(household_id=foreign_household).one().id
+    assert catalog_card(app, browser, token, household, INK_PREFERRED, "9898", foreign_owner).status_code == 404
+
+
+def test_chase_csv_all_products_and_scoped_duplicates(app, ledger):
+    browser, token, household, preferred = ledger
+    assert browser.post(f"/perkfolio/households/{household}", data=dict(
+        csrf_token=token, action="member", name="Other cardholder",
+    )).status_code == 302
+    with app.app_context():
+        owner = HouseholdMember.query.filter_by(household_id=household, name="Other cardholder").one().id
+    cards = [preferred, *(added_card(catalog_card(app, browser, token, household, product.code, "1234"))
+                          for product in PRODUCTS[1:])]
+    cards.append(added_card(catalog_card(app, browser, token, household, "chase-sapphire-preferred", "1234", owner)))
+    raw = extra_activity("1234,12/08/2026,12/09/2026,LYFT * SYNTHETIC,Travel,Sale,-10.00,")
+    for card in cards:
+        import_csv(browser, token, card, raw)
+        assert preview(browser, token, card, raw).location.endswith(f"card={card}")
+        assert preview(browser, token, card, raw.replace(b"1234,", b"9999,")).status_code == 400
+    with app.app_context():
+        transactions = CardTransaction.query.order_by(CardTransaction.id).all()
+        assert len(transactions) == len(cards)
+        assert {txn.card_id for txn in transactions} == set(cards)
+        assert len({txn.fingerprint for txn in transactions}) == 1
+        assert len({batch.file_hash for batch in ImportBatch.query}) == 1
+        assert all(txn.occurrence == 1 and txn.transaction_date == date(2026, 12, 8)
+                   and txn.post_date == date(2026, 12, 9) and txn.original_amount == Decimal("-10")
+                   and txn.eligible_spend == Decimal("10") and txn.issuer_category == "Travel"
+                   and txn.source_type == "Sale" for txn in transactions)
+        assert [txn.calculation.total for txn in transactions] == list(map(Decimal, ("30", "50", "50", "20", "10", "50")))
+
+
+@pytest.mark.parametrize("product,merchant,category,on_date,rates,confidence", [
+    ("ink-business-preferred", "COMCAST XFINITY", "Bills & Utilities", "2026-11-20", ("1", "2"), "calculated"),
+    ("ink-business-preferred", "SHIP CO", "Shipping", "2026-11-20", ("1", "2"), "estimated"),
+    ("ink-business-preferred", "HERTZ", "Travel", "2026-11-20", ("1", "2"), "estimated"),
+    ("ink-business-preferred", "LYFT", "Travel", "2026-11-21", ("1", "2", "2"), "calculated"),
+    ("ink-business-preferred", "LYFT", "Travel", "2026-11-22", ("1", "2"), "calculated"),
+    ("ink-business-unlimited", "TEST SHOP", "Food & Drink", "2026-01-01", ("1.5",), "estimated"),
+    ("ink-business-unlimited", "LYFT", "Travel", "2026-01-01", ("1.5", "3.5"), "calculated"),
+    ("sapphire-preferred", "TEST DINER", "Dining", "2026-01-01", ("1", "2"), "estimated"),
+    ("sapphire-preferred", "TEST STREAM", "Top streaming services", "2026-01-01", ("1", "2"), "estimated"),
+    ("sapphire-preferred", "TEST EV", "Gas and EV charging", "2026-01-01", ("1", "2"), "estimated"),
+    ("sapphire-preferred", "TEST MARKET", "Online Groceries", "2026-01-01", ("1", "2"), "estimated"),
+    ("sapphire-preferred", "TEST MARKET", "Groceries", "2026-01-01", ("1",), "estimated"),
+    ("sapphire-preferred", "TEST CABIN", "Vacation Homes", "2026-01-01", ("1", "2"), "estimated"),
+    ("sapphire-preferred", "TEST STORE", "Travel", "2026-01-01", ("1", "1"), "estimated"),
+    ("sapphire-preferred", "TEST STORE", "Chase Travel", "2026-01-01", ("1", "4"), "estimated"),
+    ("sapphire-preferred", "LYFT", "Travel", "2026-12-08", ("1", "1", "3"), "calculated"),
+    ("sapphire-preferred", "PELOTON", "General Merchandise", "2026-12-08", ("1", "4"), "calculated"),
+    ("sapphire-preferred", "PELOTON", "General Merchandise", "2026-12-07", ("1",), "needs_review"),
+    ("freedom-unlimited", "TEST DINER", "Restaurants", "2026-01-01", ("1.5",), "estimated"),
+    ("freedom-unlimited", "LYFT", "Travel", "2026-01-01", ("1.5", "0.5"), "calculated"),
+    ("united-explorer", "SOUTHWEST", "Travel", "2026-04-02", ("1",), "estimated"),
+    ("united-explorer", "UNITED AIRLINES", "Travel", "2026-04-02", ("1", "2"), "calculated"),
+    ("united-explorer", "TEST HOTEL", "Hotels", "2026-04-02", ("1", "1"), "estimated"),
+    ("united-explorer", "TEST DINER", "Restaurants", "2026-04-02", ("1", "1"), "estimated"),
+    ("united-explorer", "UNITED AIRLINES", "Travel", "2026-04-01", (), "needs_review"),
+    ("united-explorer", "VACATION TRAVEL SERVICE", "Unrecognized", "2026-04-02", ("1",), "estimated"),
+])
+def test_portfolio_rates(app, product, merchant, category, on_date, rates, confidence):
+    with app.app_context():
+        item = CardProduct.query.filter_by(code=f"chase-{product}").one()
+        card = HouseholdCard(product=item, product_id=item.id)
+        transaction = CardTransaction(merchant=merchant, issuer_category=category, kind="purchase",
+                                      transaction_date=date.fromisoformat(on_date), original_amount=Decimal("-10"))
+        calc = calculate(card, transaction)
+        assert tuple(component.multiplier for component in calc.components) == tuple(map(Decimal, rates))
+        assert calc.total == sum(map(Decimal, rates)) * 10
+        assert calc.confidence == confidence
+        assert calc.program_id == item.program_id
+
+
+@pytest.mark.parametrize("suffix,unit", [
+    ("pt", "points"), ("pts", "points"), ("point", "points"), ("POINTS", "points"),
+    ("mile", "miles"), ("Miles", "miles"),
+])
+def test_reward_unit_synonyms(suffix, unit):
+    row, = parse_rewards_text(f"Example Shop\nDec 7, 2026\n1 {suffix}\n$1.00")
+    assert row["unit"] == unit and row["points"] == Decimal("1.00")
+
+
+def test_united_miles_preview_confirm_and_unit_scope(app, ledger):
+    browser, token, household, preferred = ledger
+    united = added_card(catalog_card(app, browser, token, household, "chase-united-explorer", "4567"))
+    import_csv(browser, token, united, UNITED_TRANSACTIONS)
+    rows = parse_rewards_text(UNITED_REWARDS)
+    assert [row["description"] for row in rows][0] == "SHUTTERFLY, INC."
+    assert {row["unit"] for row in rows} == {"miles"}
+    assert {row["kind"] for row in rows} == {"purchase"}
+    assert [row["points"] for row in rows] == list(map(Decimal, ("186.56", "551.56", "33.60", "16.80")))
+    assert [row["multiplier"] for row in rows] == list(map(Decimal, ("1", "1", "1", "3")))
+
+    miles_preview = preview_rewards(browser, token, united, UNITED_REWARDS)
+    miles_token = reward_preview_token(miles_preview)
+    assert b"Expected miles" in miles_preview.data
+    assert miles_preview.data.count(b"Exact transaction date") == miles_preview.data.count(b">0.00</td>") == 4
+    with app.app_context():
+        assert ObservedReward.query.count() == RewardMatch.query.count() == 0
+    assert confirm_rewards(browser, token, preferred, miles_token).status_code == 400
+    for card, source, expected in ((united, CHASE_REWARDS, b"United MileagePlus accepts miles"),
+                                   (preferred, UNITED_REWARDS, b"Chase Ultimate Rewards accepts points")):
+        mismatch = preview_rewards(browser, token, card, source)
+        assert mismatch.status_code == 400 and expected in mismatch.data
+    signer = URLSafeTimedSerializer(app.secret_key, salt=f"perkfolio.chase-rewards:1:{united}")
+    invalid = signer.dumps([["2026-12-07", "SHUTTERFLY, INC.", "purchase", "186.56", "186.56", "1", "points"]])
+    rejected = confirm_rewards(browser, token, united, invalid)
+    assert rejected.status_code == 400 and b"United MileagePlus accepts miles" in rejected.data
+    assert b"Added 4" in confirm_rewards(browser, token, united, miles_token, follow_redirects=True).data
+    assert b"Added 0" in confirm_rewards(browser, token, united, miles_token, follow_redirects=True).data
+    with app.app_context():
+        assert ObservedReward.query.count() == RewardMatch.query.count() == 4
+        for match in RewardMatch.query:
+            transaction = match.transaction
+            assert transaction.card_id == match.evidence.card_id == united
+            assert transaction.description == match.evidence.description
+            assert transaction.calculation.version.label == "United Explorer April 2026"
+            assert transaction.calculation.total == match.evidence.points
+            assert transaction.calculation.multiplier == match.evidence.multiplier
+            assert sum(component.points for component in transaction.calculation.components) == match.evidence.points
+        assert not reconciliation.active_reviews(united)
+
+
+def test_consolidated_activity_filters_and_summaries(app, ledger):
+    browser, token, household, preferred = ledger
+    assert browser.post(f"/perkfolio/households/{household}", data=dict(
+        csrf_token=token, action="member", name="United owner",
+    )).status_code == 302
+    with app.app_context():
+        united_owner = HouseholdMember.query.filter_by(household_id=household, name="United owner").one().id
+    united = added_card(catalog_card(app, browser, token, household, "chase-united-explorer", "4567", united_owner))
+    import_csv(browser, token, preferred)
+    submit_evidence(browser, token, preferred)
+    submit_evidence(browser, token, preferred, "2026-12-07,Points adjustment,adjustment,,-2.00,")
+    import_csv(browser, token, united, UNITED_TRANSACTIONS)
+    confirm_rewards(browser, token, united, reward_preview_token(preview_rewards(browser, token, united, UNITED_REWARDS)))
+    base = f"/perkfolio?household={household}"
+    default = browser.get(base).get_data(as_text=True)
+    rows = default.split('<tbody role="rowgroup">')[1].split("</tbody>")[0]
+    assert rows.count('<tr role="row">') == 27
+    assert rows.count("SHUTTERFLY, INC.") == 1
+    assert rows.index("SHUTTERFLY, INC.") < rows.index("HERTZ CAR RENTAL") < rows.index("SOUTHWES")
+    for hidden in ("Sample ACH payment", "Test membership fee", "Combine points", "Points adjustment"):
+        assert hidden not in rows
+    assert "Chase Ultimate Rewards" in default and "United MileagePlus" in default
+    assert "Issuer-reported miles</p><strong>788.52</strong>" in default
+    assert "Issuer-reported points</p><strong>719.75</strong>" in default
+    assert "1,508.27" not in default
+    metrics = re.findall(r'<section class="pf-metrics".*?</section>', default, re.DOTALL)
+    for kind in ("account", "all"):
+        markup = browser.get(f"{base}&kind={kind}").get_data(as_text=True)
+        assert "Points adjustment" in markup and "Combine points" in markup
+        assert all(block in markup for block in metrics)
+        assert ("Sample ACH payment" in markup) == (kind == "all")
+    filtered = browser.get(
+        f"{base}&owner={united_owner}&card={united}&program=united-mileageplus&kind=purchase&status=transaction_confirmed",
+    ).get_data(as_text=True)
+    assert len(re.findall(r'<tr role="row">', filtered)) == 5  # Four data rows plus the header.
+    assert 'id="summary-united-mileageplus"' in filtered and 'id="summary-chase-ur"' not in filtered
+    assert b"No activity matches" in browser.get(f"{base}&kind=account&status=transaction_confirmed").data
+    assert b"No activity matches" in browser.get(f"{base}&owner={united_owner}&card={preferred}").data
+
+
+def test_household_activity_pagination_keeps_every_filter_and_summary(app, ledger):
+    browser, token, household, card = ledger
+    with app.app_context():
+        owner = db.session.get(HouseholdCard, card).owner_id
+    purchases = [f"1234,11/18/2026,11/19/2026,Page merchant {i},General,Sale,-10.00," for i in range(43)]
+    import_csv(browser, token, card, extra_activity(*purchases))
+    filters = dict(household=household, card=card, owner=owner, program="chase-ur", kind="purchase",
+                   status="calculated_only")
+    url = "/perkfolio?" + "&".join(f"{key}={value}" for key, value in filters.items())
+    first = browser.get(url).get_data(as_text=True)
+    next_url = unescape(re.search(r'href="([^"]+)">Next →</a>', first)[1])
+    assert parse_qs(urlsplit(next_url).query) == {**{key: [str(value)] for key, value in filters.items()}, "page": ["2"]}
+    second = browser.get(next_url).get_data(as_text=True)
+    assert second.count("<summary><span>Page merchant") == 3
+    assert "Expected points</p><strong>430.00</strong>" in first and "Expected points</p><strong>430.00</strong>" in second
+    assert first.index("Page merchant 42") < first.index("Page merchant 41")
+    assert "Page merchant 2</span>" in second
+    form = re.search(r'<form[^>]+aria-label="Filter household activity">.*?</form>', second, re.DOTALL)[0]
+    assert 'name="page"' not in form
+
+
+def test_activity_select_count_independent_of_row_count(app, ledger):
+    browser, token, household, card = ledger
+    with app.app_context():
+        engine = db.engine
+    statements = []
+
+    def record_query(_conn, _cursor, statement, _params, _context, _many):
+        statements.append(statement)
+
+    counts = []
+    for size in (2, 22):
+        records = [f"1234,11/18/2026,11/19/2026,Query merchant {size}-{i},General,Sale,-10.00," for i in range(size)]
+        import_csv(browser, token, card, extra_activity(*records))
+        event.listen(engine, "before_cursor_execute", record_query)
+        try:
+            assert browser.get(f"/perkfolio?household={household}").status_code == 200
+            counts.append(len(statements))
+            statements.clear()
+        finally:
+            event.remove(engine, "before_cursor_execute", record_query)
+    assert counts[0] == counts[1]
+
+
+def test_csv_confirmation_requires_its_own_signed_preview(app, ledger):
+    browser, token, household, first = ledger
+    second = added_card(catalog_card(app, browser, token, household, "chase-ink-business-unlimited", "1234"))
+    first_url = preview(browser, token, first).location
+    second_url = preview(browser, token, second).location
+    page = browser.get(first_url)
+    signature = re.search(rb'name="candidates" value="([a-f0-9]+)"', page.data)[1].decode()
+    payload = dict(csrf_token=token, action="confirm", rows=[2], candidates=signature)
+    assert browser.post(first_url, data=payload).status_code == 400
+    assert browser.post(second_url, data=dict(payload, preview_token=reward_preview_token(page))).status_code == 400
+    with app.app_context():
+        assert CardTransaction.query.count() == 0
+    assert confirm(browser, token, first_url).status_code == 302
+    assert confirm(browser, token, second_url).status_code == 302

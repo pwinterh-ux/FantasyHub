@@ -5,15 +5,15 @@
 {{ page_header(card, 'Preview reward matches', 'reconcile') }}
 <section class="pf-section">
   <div class="pf-section-header">
-    <div><h2>Chase rewards activity</h2><p>{{ rows|length }} entries. Matches are checked again when you import.</p></div>
+    <div><h2>{{ adapter.rewards_label }}</h2><p>{{ rows|length }} entries. Matches are checked again when you import.</p></div>
   </div>
   <div class="pf-scroll" tabindex="0" role="region" aria-label="Proposed reward matches">
     <table class="pf-table">
       <thead>
         <tr>
-          <th scope="col">Chase activity</th><th scope="col">Type</th><th scope="col">Amount</th>
-          <th scope="col">Observed points</th><th scope="col">Proposed transaction</th>
-          <th scope="col">Expected points</th><th scope="col">Variance</th><th scope="col">Result</th>
+          <th scope="col">Issuer activity</th><th scope="col">Type</th><th scope="col">Amount</th>
+          <th scope="col">Observed {{ card.product.program.unit }}</th><th scope="col">Proposed transaction</th>
+          <th scope="col">Expected {{ card.product.program.unit }}</th><th scope="col">Variance</th><th scope="col">Result</th>
         </tr>
       </thead>
       <tbody>
@@ -40,7 +40,7 @@
             {% elif txn %}
               {{ match_labels[decision.method] }}
               {% if decision.issue %}
-              <small class="pf-warning">{{ cause_labels.missing_rule if decision.issue[0] == 'missing_rule' else 'Expected-points difference' }}</small>
+              <small class="pf-warning">{{ cause_labels.missing_rule if decision.issue[0] == 'missing_rule' else ('Expected ' ~ card.product.program.unit ~ ' difference') }}</small>
               {% endif %}
             {% else %}
               <span class="pf-warning">{{ 'Ambiguous match' if decision.issue[0] == 'ambiguous_match' else 'No transaction found' }}</span>

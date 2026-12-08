@@ -5,7 +5,6 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from app import db
-from ..importers.chase import MAPPING_VERSION
 from ..models import CardTransaction, ImportBatch, utcnow
 from ..validation import InputError, fingerprint
 from .reward_engine import calculate
@@ -56,10 +55,10 @@ def expire_previews(card_id):
     ).update({"preview": None, "state": "expired"}, synchronize_session=False)
 
 
-def create_preview(card, user_id, filename, file_hash, rows):
+def create_preview(card, user_id, filename, file_hash, rows, mapping_version):
     candidates = duplicate_candidates(card.id, rows)
     batch = ImportBatch(
-        card_id=card.id, uploaded_by=user_id, filename=filename, file_hash=file_hash, mapping_version=MAPPING_VERSION,
+        card_id=card.id, uploaded_by=user_id, filename=filename, file_hash=file_hash, mapping_version=mapping_version,
         state="preview", row_count=len(rows), duplicate_count=len(candidates), preview=rows,
     )
     db.session.add(batch)

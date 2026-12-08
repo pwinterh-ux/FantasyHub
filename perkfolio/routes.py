@@ -1,6 +1,6 @@
 """Authenticated Perkfolio pages and form actions."""
 from collections import Counter
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 import re
 
@@ -9,21 +9,20 @@ from flask_login import current_user
 from itsdangerous import BadData, URLSafeTimedSerializer
 from sqlalchemy import exists, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import joinedload, selectinload
+from sqlalchemy.orm import contains_eager, joinedload, selectinload
 from werkzeug.utils import secure_filename
 
 from app import db, login_manager
 from models import User
 from services.csrf import csrf_token, protect_write
 from . import perkfolio_bp
-from .importers.chase import MAX_BYTES, parse_activity
-from .importers.chase_rewards import parse_rewards_text
+from .importers.registry import MAX_CSV_BYTES, adapters_for, validate_reward_unit
 from .models import (
     CardProduct, CardRuleOverride, CardTransaction, Household, HouseholdCard, HouseholdMember, HouseholdUser,
-    ImportBatch, ObservedReward, ProductVersion, ReconciliationCycle, RewardAccount, RewardCalculation, RewardMatch,
+    ImportBatch, ObservedReward, ProductVersion, ReconciliationCycle, RewardAccount, RewardMatch,
     utcnow,
 )
-from .services import imports, reconciliation
+from .services import activity, imports, reconciliation
 from .services.reward_engine import CATEGORIES, COMMON_RATES, recalculate
 from .validation import (
     EVIDENCE_KINDS, MAX_EVIDENCE_ROWS, MAX_EVIDENCE_TEXT, RATE, REWARD_TRANSACTION_KINDS,
@@ -31,12 +30,9 @@ from .validation import (
 )
 
 CSRF_KEY = "perkfolio_csrf"
-REWARD_PREVIEW_FIELDS = ("activity_date", "description", "kind", "amount", "points", "multiplier")
+REWARD_PREVIEW_FIELDS = ("activity_date", "description", "kind", "amount", "points", "multiplier", "unit")
 REWARD_PREVIEW_MAX_AGE = 15 * 60
-ACTIVITY_KINDS = {
-    "rewards": "Rewards activity — purchases and refunds", "purchase": "Purchases", "refund": "Refunds/returns",
-    "payment": "Payments", "fee": "Fees", "all": "All activity",
-}
+ACTIVITY_PAGE_SIZE = 40
 
 
 @perkfolio_bp.before_request
@@ -46,7 +42,7 @@ def authorize():
     if not current_user.is_authenticated:
         return login_manager.unauthorized()
     if request.method == "POST":
-        limit = MAX_BYTES + 16 * 1024
+        limit = MAX_CSV_BYTES + 16 * 1024
         request.max_content_length = min(limit, request.max_content_length or limit)
         protect_write(CSRF_KEY)
     g.perkfolio_actor = int(current_user.get_id())
@@ -144,63 +140,64 @@ def _save(message, destination):
     return redirect(destination)
 
 
+def _activity_id(name):
+    value = request.args.get(name, "")
+    if value and not re.fullmatch(r"[0-9]{1,10}", value):
+        abort(404)
+    return int(value) if value else None
+
+
 @perkfolio_bp.get("", strict_slashes=False)
 def index():
     households = _households().order_by(Household.name, Household.id).all()
-    household_id = request.args.get("household")
-    card_value = request.args.get("card")
-    if household_id is not None and not re.fullmatch(r"[0-9]{1,10}", household_id):
-        abort(404)
-    if card_value is not None and not re.fullmatch(r"[0-9]{1,10}", card_value):
-        abort(404)
-    card = _card(int(card_value)) if card_value is not None else None
-    if household_id is not None:
-        household = _household(int(household_id))
-    elif card is not None:
-        household = _household(card.household_id)
-    else:
-        household = households[0] if households else None
-    if card and card.household_id != household.id:
-        abort(404)
-    cards = HouseholdCard.query.filter_by(household_id=household.id).order_by(HouseholdCard.id).all() if household else []
-    card = card or (cards[0] if cards else None)
-    if card is None:
-        return render_template("perkfolio/activity.html", households=households, household=household, cards=cards)
+    household_id, card_id, owner_id = (_activity_id(key) for key in ("household", "card", "owner"))
+    if household_id is None and card_id is not None:
+        household_id = _card(card_id).household_id
+    household = _household(household_id) if household_id is not None else next(iter(households), None)
+    if household is None:
+        return render_template("perkfolio/activity.html", households=households, household=None)
 
-    batches = ImportBatch.query.filter_by(card_id=card.id, state="confirmed").order_by(
-        ImportBatch.confirmed_at.desc()).limit(5).all()
-    transactions = CardTransaction.query.filter_by(card_id=card.id).options(
-        joinedload(CardTransaction.calculation).selectinload(RewardCalculation.components),
-        joinedload(CardTransaction.match).joinedload(RewardMatch.evidence),
-    ).order_by(CardTransaction.transaction_date.desc(), CardTransaction.id.desc()).all()
-    cycles = {cycle.closing_on: cycle for cycle in ReconciliationCycle.query.filter_by(card_id=card.id)}
-    reviews = reconciliation.active_reviews(card.id)
-    statuses = {row.id: reconciliation.transaction_status(row, cycles, reviews) for row in transactions}
-    rewards = [row for row in transactions if row.kind in REWARD_TRANSACTION_KINDS]
-    compared = [row for row in rewards if row.match]
-    observed = sum((row.match.evidence.points for row in compared), Decimal("0")) if compared else None
-    variance = observed - sum(row.calculation.total for row in compared) if compared else None
-
+    cards = HouseholdCard.query.filter_by(household_id=household.id).join(CardProduct).join(HouseholdMember).options(
+        contains_eager(HouseholdCard.owner), contains_eager(HouseholdCard.product).joinedload(CardProduct.program),
+    ).order_by(CardProduct.issuer, CardProduct.name, HouseholdMember.name, HouseholdCard.last_four, HouseholdCard.id).all()
+    members = HouseholdMember.query.filter_by(household_id=household.id).order_by(HouseholdMember.name).all()
+    cards_by_id = {item.id: item for item in cards}
+    if (card_id is not None and card_id not in cards_by_id) or (
+            owner_id is not None and owner_id not in {member.id for member in members}):
+        abort(404)
+    card = cards_by_id.get(card_id)
+    programs_by_code = {item.product.program.code: item.product.program for item in cards}
+    program_filter = request.args.get("program", "")
     status_filter = request.args.get("status", "")
-    if status_filter and status_filter not in reconciliation.STATUS_LABELS:
-        abort(400)
     kind_filter = request.args.get("kind", "rewards")
-    if kind_filter not in ACTIVITY_KINDS:
+    if ((program_filter and program_filter not in programs_by_code)
+            or (status_filter and status_filter not in activity.STATUS_LABELS)
+            or kind_filter not in activity.ACTIVITY_KINDS):
         abort(400)
-    by_kind = (rewards if kind_filter == "rewards" else transactions if kind_filter == "all"
-               else [row for row in transactions if row.kind == kind_filter])
-    filtered = [row for row in by_kind if not status_filter or statuses[row.id] == status_filter]
+
+    selected_cards = [
+        item for item in cards if (card_id is None or item.id == card_id)
+        and (owner_id is None or item.owner_id == owner_id)
+        and (not program_filter or item.product.program.code == program_filter)
+    ]
+    rows, summaries = activity.household_activity(selected_cards, kind_filter, status_filter)
     page = request.args.get("page", 1, type=int)
-    if page < 1 or page > max(1, (len(filtered) + 39) // 40):
+    start = (page - 1) * ACTIVITY_PAGE_SIZE
+    end = start + ACTIVITY_PAGE_SIZE
+    if page < 1 or (page > 1 and start >= len(rows)):
         abort(404)
+
+    batches = []
+    if card:
+        batches = ImportBatch.query.filter_by(card_id=card.id, state="confirmed").order_by(
+            ImportBatch.confirmed_at.desc(), ImportBatch.id.desc()).limit(5).all()
+    filters = dict(household=household.id, card=card_id, owner=owner_id, program=program_filter or None,
+                   kind=kind_filter, status=status_filter or None)
     return render_template(
-        "perkfolio/activity.html", households=households, household=household, cards=cards, card=card, batches=batches,
-        transactions=filtered[(page - 1) * 40:page * 40], statuses=statuses, page=page, next_page=page * 40 < len(filtered),
-        status_filter=status_filter, status_counts=Counter(statuses[row.id] for row in by_kind),
-        kind_filter=kind_filter, activity_kinds=ACTIVITY_KINDS, has_activity=bool(transactions),
-        rewards_count=len(rewards), expected=sum((row.calculation.total for row in rewards), Decimal("0")),
-        observed=observed, variance=variance,
-        confirmed_count=sum(statuses[row.id] == "transaction_confirmed" for row in rewards), review_count=len(reviews),
+        "perkfolio/activity.html", households=households, household=household, cards=cards, card=card, members=members,
+        programs=sorted(programs_by_code.values(), key=lambda program: program.name), batches=batches,
+        rows=rows[start:end], summaries=summaries, page=page, next_page=end < len(rows), filters=filters,
+        activity_kinds=activity.ACTIVITY_KINDS, activity_statuses=activity.STATUS_LABELS,
     )
 
 
@@ -246,6 +243,8 @@ def add_card(household_id):
         owner = HouseholdMember.query.filter_by(id=request.form.get("owner", type=int),
                                                household_id=household.id).first_or_404()
         product = CardProduct.query.filter_by(id=request.form.get("product", type=int)).first_or_404()
+        if not adapters_for(product):
+            abort(404)
         last_four = _field("last_four")
         if not re.fullmatch(r"[0-9]{4}", last_four):
             raise InputError("Enter exactly four digits.")
@@ -272,9 +271,23 @@ def add_card(household_id):
         except IntegrityError:
             raise InputError("This card is already in the household.") from None
         return _save("Card added.", _activity_url(card))
-    products = CardProduct.query.order_by(CardProduct.name).all()
-    versions = ProductVersion.query.order_by(ProductVersion.effective_from.desc()).all()
+    catalog = CardProduct.query.options(joinedload(CardProduct.program)).order_by(CardProduct.issuer, CardProduct.name)
+    products, adapters = [], {}
+    for product in catalog:
+        if adapter := adapters_for(product):
+            products.append(product)
+            adapters[product.id] = adapter
+    today = date.today()
+    versions, upcoming = {}, {}
+    for version in ProductVersion.query.options(selectinload(ProductVersion.rules)).order_by(
+            ProductVersion.effective_from.desc()):
+        if version.effective_from > today:
+            upcoming[version.product_id] = version
+        elif version.effective_through is None or version.effective_through >= today:
+            versions.setdefault(version.product_id, version)
+    versions = {**upcoming, **versions}
     return render_template("perkfolio/card_form.html", household=household, products=products, versions=versions,
+                           adapters=adapters,
                            members=HouseholdMember.query.filter_by(household_id=household.id).order_by(
                                HouseholdMember.name).all())
 
@@ -314,12 +327,15 @@ def card_rules(card_id):
 @perkfolio_bp.route("/cards/<int:card_id>/import", methods=["GET", "POST"])
 def import_activity(card_id):
     card = _card(card_id, write=request.method == "POST")
+    adapter = adapters_for(card.product)
+    if not adapter:
+        abort(404)
     if request.method == "GET":
-        return render_template("perkfolio/import.html", card=card)
+        return render_template("perkfolio/import.html", card=card, adapter=adapter)
 
     upload = request.files.get("activity")
     if not upload:
-        raise InputError("Choose a Chase activity CSV.")
+        raise InputError(f"Choose a {adapter.transaction_label}.")
     try:
         filename = clean_text(upload.filename, "Filename", 160)
         if not filename.lower().endswith(".csv"):
@@ -327,14 +343,14 @@ def import_activity(card_id):
         filename = secure_filename(filename)
         if not filename.lower().endswith(".csv"):
             raise InputError("Choose a .csv file with a valid filename.")
-        file_hash, rows = parse_activity(upload.stream.read(MAX_BYTES + 1), card.last_four)
+        file_hash, rows = adapter.parse_csv(upload.stream.read(adapter.max_csv_bytes + 1), card.last_four)
     finally:
         upload.close()
 
     imports.expire_previews(card.id)
     if batch := imports.previous_import(card.id, file_hash):
         return _save(f"This file was already imported ({batch.imported_count} rows).", _activity_url(card))
-    batch = imports.create_preview(card, g.perkfolio_actor, filename, file_hash, rows)
+    batch = imports.create_preview(card, g.perkfolio_actor, filename, file_hash, rows, adapter.mapping_version)
     db.session.flush()
     return _save("Review the normalized rows before importing.", url_for("perkfolio.preview", card_id=card.id,
                                                                        batch_id=batch.id))
@@ -356,9 +372,16 @@ def preview(card_id, batch_id):
         if _field("action") != "confirm":
             abort(400)
         try:
+            signature = _csv_preview_serializer(card.id, batch.id).loads(
+                _field("preview_token"), max_age=int(imports.PREVIEW_LIFETIME.total_seconds()),
+            )
+            if signature != _field("candidates"):
+                raise InputError("Review the CSV preview again before importing.")
             selected = {int(row) for row in request.form.getlist("rows")}
             changed_cycles = imports.confirm_import(card, batch, selected, _field("pre_open") == "yes",
                                                     _field("candidates"))
+        except BadData:
+            return _show_preview(card, batch, candidates, error="Review the CSV preview again before importing."), 400
         except InputError as error:
             return _show_preview(card, batch, candidates, error=str(error)), 400
         except ValueError:
@@ -371,9 +394,16 @@ def preview(card_id, batch_id):
     return _show_preview(card, batch, candidates)
 
 
+def _csv_preview_serializer(card_id, batch_id):
+    salt = f"perkfolio.csv:{g.perkfolio_actor}:{card_id}:{batch_id}"
+    return URLSafeTimedSerializer(current_app.secret_key, salt=salt)
+
+
 def _show_preview(card, batch, candidates, error=None):
+    signature = imports.candidate_signature(candidates)
     return render_template("perkfolio/preview.html", card=card, batch=batch, candidates=candidates,
-                           candidate_signature=imports.candidate_signature(candidates), error=error,
+                           candidate_signature=signature, error=error,
+                           preview_token=_csv_preview_serializer(card.id, batch.id).dumps(signature),
                            counts=Counter(row["kind"] for row in batch.preview))
 
 
@@ -384,26 +414,45 @@ def _reward_preview_serializer(card_id):
 @perkfolio_bp.post("/cards/<int:card_id>/reconcile/preview")
 def preview_rewards(card_id):
     card = _card(card_id)
+    adapter = adapters_for(card.product)
+    if not adapter:
+        abort(404)
     try:
-        rows = parse_rewards_text(request.form.get("rewards_text", ""))
+        rows = adapter.parse_rewards(request.form.get("rewards_text", ""))
+        for row in rows:
+            validate_reward_unit(card.product.program, row["unit"])
     except InputError as error:
         return _show_reconcile(card, paste_error=str(error)), 400
     fields = [[str(row[key]) if row[key] is not None else "" for key in REWARD_PREVIEW_FIELDS] for row in rows]
+    for row in rows:
+        del row["unit"]
     return render_template(
-        "perkfolio/rewards_preview.html", card=card, rows=reconciliation.preview_evidence(card, rows, _tolerance()),
+        "perkfolio/rewards_preview.html", card=card, adapter=adapter,
+        rows=reconciliation.preview_evidence(card, rows, _tolerance()),
         preview_token=_reward_preview_serializer(card.id).dumps(fields), evidence_kinds=EVIDENCE_KINDS,
     )
 
 
 def _confirm_rewards(card):
+    adapter = adapters_for(card.product)
+    if not adapter:
+        abort(404)
+    message = f"Preview the {adapter.rewards_label} again before importing."
     try:
         fields = _reward_preview_serializer(card.id).loads(_field("preview_token"), max_age=REWARD_PREVIEW_MAX_AGE)
     except BadData:
-        raise InputError("Preview the Chase rewards activity again before importing.") from None
-    if not 1 <= len(fields) <= MAX_EVIDENCE_ROWS:
-        raise InputError("Preview the Chase rewards activity again before importing.")
-    rows = [validate_reward_evidence(*row, require_amount=True) for row in fields]
-    added = reconciliation.add_evidence(card, g.perkfolio_actor, rows, source="chase_rewards_text")
+        raise InputError(message) from None
+    if not isinstance(fields, list) or not 1 <= len(fields) <= MAX_EVIDENCE_ROWS:
+        raise InputError(message)
+    rows = []
+    for row in fields:
+        if (not isinstance(row, list) or len(row) != len(REWARD_PREVIEW_FIELDS)
+                or not all(isinstance(value, str) for value in row) or row[-1] not in {"points", "miles"}):
+            raise InputError(message)
+        *values, unit = row
+        validate_reward_unit(card.product.program, unit)
+        rows.append(validate_reward_evidence(*values, require_amount=True, unit=unit))
+    added = reconciliation.add_evidence(card, g.perkfolio_actor, rows, source=adapter.rewards_source)
     matches = reconciliation.reconcile_matches(card, _tolerance())
     matched = sum(matches[entry].transaction is not None for entry in added if entry in matches)
     account_activity = sum(entry.kind not in REWARD_TRANSACTION_KINDS for entry in added)
@@ -423,7 +472,7 @@ def reconcile(card_id):
             return _confirm_rewards(card)
         elif action == "evidence":
             added = reconciliation.add_evidence(card, g.perkfolio_actor,
-                                                reconciliation.parse_evidence(request.form.get("evidence", "")))
+                                                reconciliation.parse_evidence(request.form.get("evidence", ""), card.product.program.unit))
             reconciliation.reconcile_matches(card, _tolerance())
             message = f"Saved {len(added)} evidence rows."
         elif action == "statement":
@@ -437,7 +486,7 @@ def reconcile(card_id):
                 raise InputError("Choose a likely cause for any statement difference.")
             tolerance = decimal_input(_field("tolerance"), "rounding tolerance") if _field("tolerance") else _tolerance()
             if not Decimal("0") <= tolerance <= Decimal("10"):
-                raise InputError("The rounding tolerance must be between 0 and 10 points.")
+                raise InputError(f"The rounding tolerance must be between 0 and 10 {card.product.program.unit}.")
             reconciliation.reconcile_cycle(card, iso_date(_field("closing"), "statement close"), observed,
                                            tolerance, g.perkfolio_actor, cause)
             message = "Statement evidence saved."
@@ -457,7 +506,7 @@ def _show_reconcile(card, paste_error=None):
     closing = request.args.get("closing")
     selected = next((cycle for cycle in cycles if cycle.closing_on.isoformat() == closing), None)
     prefill = {bucket.kind: bucket.observed for bucket in selected.buckets} if selected else {}
-    return render_template("perkfolio/reconcile.html", card=card, evidence=evidence,
+    return render_template("perkfolio/reconcile.html", card=card, evidence=evidence, adapter=adapters_for(card.product),
                            reviews=reconciliation.active_reviews(card.id), cycles=cycles, selected=selected, prefill=prefill,
                            statement_buckets=reconciliation.BUCKETS, evidence_kinds=EVIDENCE_KINDS,
                            default_tolerance=_tolerance(), paste_error=paste_error, max_evidence_text=MAX_EVIDENCE_TEXT)
