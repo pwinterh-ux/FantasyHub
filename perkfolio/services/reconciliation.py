@@ -301,10 +301,13 @@ def transaction_status(transaction, cycles, reviews):
 
 
 def reconcile_cycle(card, closing_on, observed, tolerance, actor_id, cause):
-    if cycle_close(closing_on, card.closing_day) != closing_on:
-        raise InputError("Choose a date that is a statement close for this card.")
     cycle = ReconciliationCycle.query.filter_by(card_id=card.id, closing_on=closing_on).first()
     if cycle is None:
+        recorded_close = CardTransaction.query.with_entities(CardTransaction.id).filter_by(
+            card_id=card.id, cycle_close=closing_on,
+        )
+        if cycle_close(closing_on, card.closing_day) != closing_on and recorded_close.first() is None:
+            raise InputError("Choose a date that is a statement close for this card.")
         cycle = ReconciliationCycle(card_id=card.id, closing_on=closing_on, status="needs_review")
         db.session.add(cycle)
     cycle.tolerance, cycle.entered_by = tolerance, actor_id

@@ -38,6 +38,8 @@ Choose **Manage cards** from household Activity to open `/perkfolio/cards`. Card
 
 On **Edit card details**, update the account's owner, digits, dates, balance, and welcome-offer text. An owner must belong to the household and the owner/product/last-four combination must stay unique. The product and catalog terms are selected when the card is added. Editing keeps the same card and reward account and preserves saved transactions, calculations, matches, and imports. Changing the last four on a card with a confirmed import requires explicit acknowledgment. Future uploads use the new digits for validation, and open previews must be uploaded again if the owner or digits change.
 
+Changing the statement closing day applies to future imports. Existing transactions keep their original cycle close. In **Match rewards → Statement reconciliation**, you can enter or update evidence for a historical close already recorded on that card's transactions or saved reconciliation. You can also enter evidence for a valid close under the card's current closing day.
+
 ## Import Chase transactions
 
 All five Chase products accept both export headers. Column order is flexible. Chase CSVs can have a UTF-8 BOM and contain up to 2,000 rows or 512 KB. **Card** and **Memo** are optional. Memo is ignored.
@@ -113,7 +115,8 @@ The synthetic fixtures are in `tests/fixtures/perkfolio`. Keep any private expor
 4. Upload the fixture as `Chase7416_Activity_20261208.csv` to a 1234 test card. Verify the two suffixes appear in the error and the page still links to card activity, matching, rules, and edit. Retry using the correct file.
 5. Apply filters that produce no rows for a single card. Verify the contextual action bar remains available.
 6. On a synthetic card with a confirmed import, attempt to change its last four without checking the confirmation box. Confirm the change, verify saved ledger results and past import metadata, and test old-versus-new suffix handling. Repeat an owner or balance edit and check the card's management entry.
-7. At desktop and 390px, verify the card list, edit form, import recovery actions, and preview checkbox. Check that the CSV preview table scrolls within its panel.
+7. On a synthetic card with closing day 25, import activity covering two cycles. Save statement evidence for one cycle ending on the 25th, then edit the closing day to 19. Update the saved statement and create a statement for the other historical cycle ending on the 25th. Verify that a new cycle ending on the 19th is accepted, an unrelated date is rejected, and the imported transactions still show the 25th.
+8. At desktop and 390px, verify the card list, edit form, import recovery actions, and preview checkbox. Check that the CSV preview table scrolls within its panel.
 
 ## Staging release and rollback
 

@@ -160,8 +160,8 @@ def extra_activity(*rows):
     return (CHASE_HEADER + "\n".join(rows) + "\n").encode()
 
 
-def statement(browser, token, card, **fields):
-    payload = dict(csrf_token=token, action="statement", closing="2026-11-25", cause="unexplained", **fields)
+def statement(browser, token, card, *, closing="2026-11-25", **fields):
+    payload = dict(csrf_token=token, action="statement", closing=closing, cause="unexplained", **fields)
     return browser.post(f"/perkfolio/cards/{card}/reconcile", data=payload)
 
 
@@ -1420,6 +1420,52 @@ def test_edit_card_preserves_legacy_ledger_and_invalidates_old_suffix_preview(ap
     assert preview(browser, token, card, SINGLE_CARD, "Chase1234_Activity.csv").status_code == 400
     assert preview(browser, token, card, ACTIVITY, "activity.csv").status_code == 400
     assert preview(browser, token, card, SINGLE_CARD, "Chase9876_Activity.csv").status_code == 302
+
+
+def test_card_close_day_edit_keeps_imported_statement_cycle_reconcilable(app, ledger):
+    browser, token, household, card = ledger
+    historical_close = date(2026, 11, 25)
+    import_csv(browser, token, card, extra_activity("1234,11/17/2026,11/18/2026,Sample shop,General,Sale,-10.00,"))
+    with app.app_context():
+        transaction = CardTransaction.query.filter_by(card_id=card).one()
+        assert transaction.cycle_close == historical_close
+        transaction_id = transaction.id
+
+    assert edit_details(browser, token, card, closing_day=19).status_code == 302
+    assert statement(browser, token, card, closing=historical_close.isoformat(), total="10.00").status_code == 302
+    assert statement(browser, token, card, closing="2026-11-19", total="0.00").status_code == 302
+
+    other = added_card(catalog_card(app, browser, token, household, INK_PREFERRED, "2345", closing_day=24))
+    import_csv(browser, token, other, extra_activity("2345,11/17/2026,11/18/2026,Other shop,General,Sale,-5.00,"))
+    assert statement(browser, token, other, closing="2026-11-24", total="5.00").status_code == 302
+    rejected = statement(browser, token, card, closing="2026-11-24", total="0.00")
+    assert rejected.status_code == 400 and b"Choose a date that is a statement close for this card." in rejected.data
+
+    outsider, outsider_token = login(app, user=2)
+    assert statement(outsider, outsider_token, card, total="10.00").status_code == 404
+    with app.app_context():
+        assert db.session.get(HouseholdCard, card).closing_day == 19
+        assert db.session.get(CardTransaction, transaction_id).cycle_close == historical_close
+        cycles = {cycle.closing_on: cycle for cycle in ReconciliationCycle.query.filter_by(card_id=card)}
+        assert set(cycles) == {historical_close, date(2026, 11, 19)}
+        assert cycles[historical_close].status == "statement_reconciled"
+        assert next(bucket.expected for bucket in cycles[date(2026, 11, 19)].buckets
+                    if bucket.kind == "total") == Decimal("0.00")
+
+
+def test_card_close_day_edit_keeps_saved_statement_cycle_editable_without_transactions(app, ledger):
+    browser, token, _, card = ledger
+    assert statement(browser, token, card, total="0.00").status_code == 302
+    with app.app_context():
+        cycle_id = ReconciliationCycle.query.filter_by(card_id=card).one().id
+
+    assert edit_details(browser, token, card, closing_day=19).status_code == 302
+    assert statement(browser, token, card, total="12.50").status_code == 302
+    with app.app_context():
+        assert CardTransaction.query.filter_by(card_id=card).count() == 0
+        cycle = ReconciliationCycle.query.filter_by(card_id=card).one()
+        assert cycle.id == cycle_id and cycle.closing_on == date(2026, 11, 25)
+        assert next(bucket.observed for bucket in cycle.buckets if bucket.kind == "total") == Decimal("12.50")
 
 
 def test_edit_without_imports_checks_uniqueness_and_validates_fields(app, ledger):
