@@ -1,0 +1,34 @@
+Card,Transaction Date,Post Date,Description,Category,Type,Amount,Memo
+1234,10/12/2026,10/14/2026,COMCAST   / XFINITY TEST,Bills & Utilities,Sale,-45.63,Fixture memo excluded from persistence
+1234,09/08/2026,09/09/2026,Comcast / Xfinity Test,Bills & Utilities,Sale,-28.11,Fixture memo excluded from persistence
+1234,08/11/2026,08/13/2026,COMCAST/XFINITY TEST,Bills & Utilities,Sale,-62.31,Fixture memo excluded from persistence
+1234,11/17/2026,11/18/2026,LYFT *RIVER  110,Travel,Sale,-13.41,Fixture memo excluded from persistence
+1234,11/18/2026,11/19/2026,LYFT  **BRIDGE 111,Travel,Sale,-29.33,Fixture memo excluded from persistence
+1234,11/20/2026,11/21/2026,LYFT *PARK  112,Travel,Sale,-12.85,Fixture memo excluded from persistence
+1234,11/20/2026,11/22/2026,LYFT  *PARK 112,Travel,Sale,-6.73,Fixture memo excluded from persistence
+1234,07/01/2026,07/01/2026,Sample ACH payment,,Payment,45.00,Fixture memo excluded from persistence
+1234,07/02/2026,07/02/2026,Sample ACH payment,,Payment,45.00,Fixture memo excluded from persistence
+1234,07/03/2026,07/03/2026,Sample ACH payment,,Payment,45.00,Fixture memo excluded from persistence
+1234,07/04/2026,07/04/2026,Sample ACH payment,,Payment,45.00,Fixture memo excluded from persistence
+1234,07/05/2026,07/05/2026,Sample ACH payment,,Payment,45.00,Fixture memo excluded from persistence
+1234,07/06/2026,07/06/2026,Sample ACH payment,,Payment,45.00,Fixture memo excluded from persistence
+1234,07/07/2026,07/07/2026,Sample ACH payment,,Payment,45.00,Fixture memo excluded from persistence
+1234,07/08/2026,07/08/2026,Sample ACH payment,,Payment,45.00,Fixture memo excluded from persistence
+1234,07/09/2026,07/09/2026,Sample ACH payment,,Payment,45.00,Fixture memo excluded from persistence
+1234,07/10/2026,07/10/2026,Test return,Merchandise & Inventory,Return,3.05,Fixture memo excluded from persistence
+1234,07/11/2026,07/11/2026,Test return,Merchandise & Inventory,Return,3.05,Fixture memo excluded from persistence
+1234,07/12/2026,07/12/2026,Test return,Merchandise & Inventory,Return,3.05,Fixture memo excluded from persistence
+1234,07/13/2026,07/13/2026,Test membership fee,Fees & Adjustments,Fee,-95.00,Fixture memo excluded from persistence
+1234,07/14/2026,07/14/2026,Sample <Retail>,Merchandise & Inventory,Sale,-25.01,Fixture memo excluded from persistence
+1234,07/15/2026,07/15/2026,Sample <Retail>,Merchandise & Inventory,Sale,-25.01,Fixture memo excluded from persistence
+1234,07/16/2026,07/16/2026,Sample <Retail>,Merchandise & Inventory,Sale,-25.01,Fixture memo excluded from persistence
+1234,07/17/2026,07/17/2026,Sample <Retail>,Merchandise & Inventory,Sale,-25.01,Fixture memo excluded from persistence
+1234,07/18/2026,07/18/2026,Sample <Retail>,Merchandise & Inventory,Sale,-25.01,Fixture memo excluded from persistence
+1234,07/19/2026,07/19/2026,Sample <Retail>,Merchandise & Inventory,Sale,-25.01,Fixture memo excluded from persistence
+1234,07/20/2026,07/20/2026,Sample <Retail>,Merchandise & Inventory,Sale,-25.01,Fixture memo excluded from persistence
+1234,07/21/2026,07/21/2026,Sample <Retail>,Merchandise & Inventory,Sale,-25.01,Fixture memo excluded from persistence
+1234,07/22/2026,07/22/2026,Sample <Retail>,Merchandise & Inventory,Sale,-25.01,Fixture memo excluded from persistence
+1234,07/23/2026,07/23/2026,Sample <Retail>,Merchandise & Inventory,Sale,-25.01,Fixture memo excluded from persistence
+1234,07/24/2026,07/24/2026,Sample <Retail>,Merchandise & Inventory,Sale,-25.01,Fixture memo excluded from persistence
+1234,07/25/2026,07/25/2026,Sample <Retail>,Merchandise & Inventory,Sale,-25.01,Fixture memo excluded from persistence
+1234,07/26/2026,07/26/2026,Sample <Retail>,Merchandise & Inventory,Sale,-25.01,Fixture memo excluded from persistence

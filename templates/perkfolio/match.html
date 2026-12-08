@@ -1,0 +1,52 @@
+{% extends "perkfolio/layout.html" %}
+{% from "perkfolio/_ui.html" import csrf, page_header %}
+{% block pf_title %}Review reward evidence{% endblock %}
+{% block panel %}
+{{ page_header(card, 'Review reward evidence', 'reconcile') }}
+<section class="pf-section pf-form-card">
+  <h2>{{ evidence.description }}</h2>
+  <p>{{ evidence.activity_date }} · {{ evidence.amount|perkfolio_number }} amount · {{ evidence.points|perkfolio_number }} observed points</p>
+  {% if evidence.match %}
+  {% set match = evidence.match %}
+  <dl class="pf-ledger-detail">
+    <div><dt>Matched transaction</dt><dd>#{{ match.transaction_id }} · {{ match.transaction.description }}</dd></div>
+    <div><dt>Method / confidence</dt><dd>{{ match_labels[match.method] }} · {{ match.confidence }}</dd></div>
+    <div><dt>Normalized merchant</dt><dd>{{ evidence.merchant }} / {{ match.transaction.merchant }} · {{ 'matches' if match.merchant_equal else 'differs' }}</dd></div>
+    <div><dt>Absolute amount difference</dt><dd>{{ match.amount_difference|perkfolio_number }}</dd></div>
+    <div><dt>Evidence minus transaction / post date</dt><dd>{{ match.date_difference }} / {{ match.post_date_difference }} days</dd></div>
+    {% if match.override_reason %}<div><dt>Override reason</dt><dd>{{ match.override_reason }}</dd></div>{% endif %}
+  </dl>
+  <form method="post" class="pf-form">
+    {{ csrf(token) }}<button class="pf-button pf-secondary" name="action" value="clear">Clear match</button>
+  </form>
+  {% endif %}
+</section>
+{% if transaction_evidence and not evidence.withdrawn_at %}
+<form class="pf-section pf-form-card pf-form" method="post">
+  <h2>Confirm a transaction</h2>
+  {{ csrf(token) }}
+  <label>Nearby transactions<select name="candidate">
+    <option value="">Choose a transaction</option>
+    {% for txn in nearby %}
+    <option value="{{ txn.id }}"{% if txn.match and txn.match.evidence_id != evidence.id %} disabled{% endif %}{% if evidence.match and txn.id == evidence.match.transaction_id %} selected{% endif %}>#{{ txn.id }} · {{ txn.transaction_date }} · {{ txn.description }} · {{ txn.original_amount|perkfolio_number }}</option>
+    {% endfor %}
+  </select></label>
+  <label>Transaction ID from Activity<input type="number" name="transaction_id" min="1" placeholder="Optional if a nearby transaction is selected"></label>
+  <label>Reason for manual confirmation<input name="reason" maxlength="255" required></label>
+  <button class="pf-button" name="action" value="match">Confirm match</button>
+</form>
+{% endif %}
+<form class="pf-section pf-form-card pf-form" method="post">
+  {{ csrf(token) }}
+  {% if evidence.withdrawn_at %}
+  <h2>Restore evidence</h2>
+  <p>Withdrawal reason · {{ evidence.withdrawal_reason }}</p>
+  <button class="pf-button pf-secondary" name="action" value="restore">Restore evidence</button>
+  {% else %}
+  <h2>Withdraw evidence</h2>
+  <p>Withdraw an incorrect entry before submitting corrected evidence.</p>
+  <label>Reason for withdrawal<input name="reason" maxlength="255" required></label>
+  <button class="pf-button pf-secondary" name="action" value="withdraw">Withdraw evidence</button>
+  {% endif %}
+</form>
+{% endblock %}

@@ -3,8 +3,9 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>RosterDash</title>
+  <title>{% block title %}RosterDash{% endblock %}</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css') }}">
+  {% block page_styles %}{% endblock %}
   <link rel="preload" as="image" href="{{ url_for('static', filename='img/field.jpg') }}">
   <link rel="preload" as="image" href="{{ url_for('static', filename='img/rosterdash-wordmark.png') }}">
   <style>
@@ -234,6 +235,9 @@
 
           {% if current_user.is_authenticated %}
           <li><a href="{{ url_for('performance.index') }}"{% if request.blueprint == 'performance' %} aria-current="page"{% endif %}>Performance</a></li>
+          {% if config.PERKFOLIO_ENABLED %}
+          <li><a href="{{ url_for('perkfolio.index') }}"{% if request.blueprint == 'perkfolio' %} aria-current="page"{% endif %}>Perkfolio</a></li>
+          {% endif %}
           {% endif %}
 
           <!-- Tools hub replaces individual items -->

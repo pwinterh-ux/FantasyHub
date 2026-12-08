@@ -1,0 +1,52 @@
+{% extends "perkfolio/layout.html" %}
+{% from "perkfolio/_ui.html" import csrf, page_header, rule_versions %}
+{% block pf_title %}Card rules{% endblock %}
+{% block panel %}
+{{ page_header(card, 'Card rules', 'rules') }}
+<div class="pf-two">
+  <section class="pf-section pf-form-card">
+    <h2>Card account</h2>
+    <dl class="pf-ledger-detail">
+      <div><dt>Account start</dt><dd>{{ card.opened_on }}</dd></div>
+      <div><dt>Statement closing day</dt><dd>{{ card.closing_day }}</dd></div>
+      <div><dt>Payment due day</dt><dd>{{ card.due_day }}</dd></div>
+      {% if card.reward_account.balance is not none %}
+      <div><dt>Recorded reward balance</dt><dd>{{ card.reward_account.balance|perkfolio_number }} {{ card.product.program.unit }} on {{ card.reward_account.balance_as_of }}</dd></div>
+      {% endif %}
+      {% if card.welcome_offer %}<div><dt>Accepted welcome offer</dt><dd>{{ card.welcome_offer }}</dd></div>{% endif %}
+    </dl>
+    <h2>Catalog earning rules</h2>
+    {{ rule_versions(versions) }}
+    <h2>Household overrides</h2>
+    {% if overrides %}
+    <ul class="pf-list">
+      {% for rule in overrides %}
+      <li><div><strong>{{ rule.merchant }}</strong><small>{{ rule.custom_category or categories[rule.category] }} · {{ rule.effective_from }} to {{ rule.effective_through or 'present' }}</small></div><strong>{{ rule.total_multiplier|perkfolio_rate }}×</strong></li>
+      {% endfor %}
+    </ul>
+    {% else %}<p class="pf-muted">No household overrides yet.</p>{% endif %}
+  </section>
+  <section class="pf-section pf-form-card">
+    <h2>Add an earning override</h2>
+    <p>Applies to future calculations for this merchant on this card. Saved calculations keep their existing components.</p>
+    <form class="pf-form" method="post">
+      {{ csrf(token) }}
+      <label>Exact merchant description<input name="merchant" required maxlength="150"></label>
+      <div class="pf-fields">
+        <label>Reward category<select name="category">
+          {% for code, label in categories.items() %}<option value="{{ code }}">{{ label }}</option>{% endfor %}
+        </select></label>
+        <label>Custom category<input name="custom_category" maxlength="80" placeholder="For the custom category option"></label>
+        <label>Total earning rate<select name="rate">
+          {% for rate in rates %}<option value="{{ rate }}"{% if rate == '1' %} selected{% endif %}>{{ rate }}×</option>{% endfor %}
+          <option value="custom">Custom rate</option>
+        </select></label>
+        <label>Custom total rate<input name="custom_rate" inputmode="decimal" placeholder="For the custom rate option"></label>
+        <label>Effective from<input type="date" name="effective_from" required></label>
+        <label>Effective through<input type="date" name="effective_through"></label>
+      </div>
+      <button class="pf-button">Save earning override</button>
+    </form>
+  </section>
+</div>
+{% endblock %}

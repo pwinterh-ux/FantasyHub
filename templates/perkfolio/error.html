@@ -1,0 +1,9 @@
+{% extends "perkfolio/layout.html" %}
+{% block pf_title %}Check your entry{% endblock %}
+{% block panel %}
+<header class="pf-top"><div><p class="pf-product">Perkfolio</p><h1>Check your entry</h1></div></header>
+<section class="pf-section pf-form-card">
+  <p class="pf-alert" role="alert">{{ message }}</p>
+  <a class="pf-button pf-secondary" href="{{ url_for('perkfolio.index') }}">Back to activity</a>
+</section>
+{% endblock %}
