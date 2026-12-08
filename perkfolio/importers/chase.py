@@ -10,8 +10,17 @@ from ..validation import InputError, clean_text, decimal_input, fingerprint, nor
 
 MAX_BYTES = 512 * 1024
 MAX_ROWS = 2000
-MAPPING_VERSION = "chase-activity-v1"
-FIELDS = {"Card", "Transaction Date", "Post Date", "Description", "Category", "Type", "Amount"}
+MAPPING_VERSION = "chase-activity-v2"
+FIELDS = {"Transaction Date", "Post Date", "Description", "Category", "Type", "Amount"}
+OPTIONAL_FIELDS = {"Card", "Memo"}
+FILENAME_DATE = r"(?:[0-9]{8}|[0-9]{4}-[0-9]{2}-[0-9]{2})"
+CHASE_FILENAME = re.compile(
+    rf"Chase([0-9]{{4}})[ _-]*Activity(?:[ _-]*{FILENAME_DATE}(?:[ _-]+{FILENAME_DATE})*)?\.csv",
+    re.IGNORECASE | re.ASCII,
+)
+CSV_CARD_COLUMN = "csv_card_column"
+CHASE_FILENAME_VERIFIED = "chase_filename"
+SELECTED_CARD_CONFIRMATION = "selected_card_confirmation"
 TYPES = {
     "sale": "purchase", "payment": "payment", "return": "refund", "refund": "refund",
     "fee": "fee", "credit": "credit", "adjustment": "adjustment", "interest": "fee",
@@ -28,15 +37,45 @@ def _chase_date(value):
     return parsed.isoformat()
 
 
-def parse_activity(raw, last_four):
+def parse_filename(filename, last_four):
+    """Classify the original basename and extract only the four digits after Chase."""
+    basename = filename.replace("\\", "/").rsplit("/", 1)[-1]
+    match = CHASE_FILENAME.fullmatch(basename)
+    if not match:
+        return "noncanonical", None
+    digits = match[1]
+    return ("canonical_match" if digits == last_four else "canonical_mismatch"), digits
+
+
+def card_verification(filename, last_four, has_card_column):
+    result, digits = parse_filename(filename, last_four)
+    if result == "canonical_mismatch":
+        raise InputError(
+            f"This file appears to belong to Chase card ending in {digits}, "
+            f"but you selected the card ending in {last_four}."
+        )
+    if has_card_column:
+        return CSV_CARD_COLUMN
+    if result == "canonical_match":
+        return CHASE_FILENAME_VERIFIED
+    return SELECTED_CARD_CONFIRMATION
+
+
+def parse_activity(raw, last_four, filename=""):
     if len(raw) > MAX_BYTES:
         raise InputError("The activity CSV must be 512 KB or smaller.")
     try:
         source = io.StringIO(raw.decode("utf-8-sig"), newline="")
         reader = csv.DictReader(source, strict=True)
         fields = reader.fieldnames or []
-        if not FIELDS.issubset(fields) or len(set(fields)) != len(fields) or set(fields) - FIELDS - {"Memo"}:
-            raise InputError("Choose a Chase activity CSV with Card, dates, description, category, type and amount.")
+        if len(set(fields)) != len(fields):
+            raise InputError("The CSV contains duplicate headers.")
+        if not FIELDS.issubset(fields):
+            raise InputError("Choose a Chase activity CSV with transaction date, post date, description, category, type and amount.")
+        if set(fields) - FIELDS - OPTIONAL_FIELDS:
+            raise InputError("The CSV contains unexpected headers. Only Card and Memo are optional.")
+        has_card = "Card" in fields
+        verification = card_verification(filename, last_four, has_card)
         rows = []
         occurrences = Counter()
         for number, row in enumerate(reader, 2):
@@ -45,8 +84,7 @@ def parse_activity(raw, last_four):
             try:
                 if None in row or None in row.values():
                     raise InputError("The number of columns does not match the header.")
-                card = row["Card"].strip()
-                if not re.fullmatch(r"[0-9]{4}", card) or card != last_four:
+                if has_card and row["Card"].strip() != last_four:
                     raise InputError("The Card field must match the selected card’s last four digits.")
                 description = clean_text(row["Description"], "Description", 255, preserve=True, airline_ticket=True)
                 merchant = normalize_merchant(description)
@@ -83,4 +121,4 @@ def parse_activity(raw, last_four):
 
     if not rows:
         raise InputError("The activity CSV contains no transactions.")
-    return sha256(raw).hexdigest(), rows
+    return sha256(raw).hexdigest(), rows, verification

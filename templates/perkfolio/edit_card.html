@@ -1,0 +1,25 @@
+{% extends "perkfolio/layout.html" %}
+{% from "perkfolio/_ui.html" import csrf %}
+{% from "perkfolio/_card_fields.html" import card_fields %}
+{% block pf_title %}Edit card details{% endblock %}
+{% block panel %}
+<header class="pf-top">
+  <div><p class="pf-product">Perkfolio</p><h1>Edit card details</h1>
+    <p class="pf-subtitle">{{ card.product.name }} · •••• {{ card.last_four }} · {{ card.owner.name }}</p>
+  </div>
+  <a class="pf-button pf-secondary" href="{{ url_for('perkfolio.cards', household=card.household_id) }}">Manage cards</a>
+</header>
+<form class="pf-section pf-form-card pf-form" method="post">
+  {{ csrf(token) }}
+  {% if error %}<p class="pf-alert pf-inline-alert" role="alert">{{ error }}</p>{% endif %}
+  {% call card_fields(members, values or card, values or card.reward_account, true) %}{% endcall %}
+  <p class="pf-muted">Future CSV filename and Card-column checks will use the saved last four digits. Dates and rules used for prior imports stay recorded on the existing transactions.</p>
+  {% if has_imports %}
+  <label class="pf-check"><input type="checkbox" name="confirm_last_four" value="yes"> I confirm the last-four change for this card with prior imports.</label>
+  {% endif %}
+  <div class="pf-actions">
+    <button class="pf-button">Save card details</button>
+    <a class="pf-link" href="{{ url_for('perkfolio.index', household=card.household_id, card=card.id) }}">Return to card activity</a>
+  </div>
+</form>
+{% endblock %}

@@ -1,6 +1,6 @@
-# Perkfolio Phase 1.2
+# Perkfolio Phase 1.2.1
 
-Perkfolio is a Flask blueprint at `/perkfolio`. It uses the RosterDash sign-in and authorizes every request through its own household memberships. A household member can own cards without a login. Use **Household → Shared access** to grant an existing RosterDash login access to the household.
+Perkfolio is a Flask blueprint at `/perkfolio`. It uses the RosterDash sign-in and authorizes every request through its own household memberships. A household member can own cards without a login. Use **Household settings → Shared access** to grant an existing RosterDash login access to the household.
 
 ## Supported products
 
@@ -32,15 +32,41 @@ Before syncing, record the existing Ink Preferred ending in **9639** household, 
 - **Match rewards** shows the existing eight observed rewards and seven transaction matches. The selected-card **Matched variance** remains 0.00.
 - The same card retains its account dates, balance and overrides. Keep the existing card and imports for this check.
 
-## Chase CSV and issuer rewards workflows
+## Manage household cards
 
-1. In **Activity**, choose a household card and apply the filter, then choose **Import CSV**. Use the Chase CSV export for that account. All five products use the same Chase transaction format. The card column must contain the selected card’s last four digits on every row.
-2. Review the normalized rows and duplicate candidates, then choose **Confirm import**. The original transaction and post dates, signed amount, type, and category are retained. File hashes and row fingerprints are scoped to the card. Reuploading the same confirmed file to that card leaves the ledger unchanged.
-3. Open **Match rewards** on the same card. Copy the posted entries from Chase Rewards Activity, paste them into the form, and choose **Preview matches**. For Ultimate Rewards cards, use text with `pt`, `pts`, `point`, or `points`. For United Explorer, use `mile` or `miles`.
-4. Check the proposed transactions, the reported amount and rate, expected rewards and variance. **Import and match rewards** revalidates the unit against the selected card’s program and checks the current ledger again. Points on United Explorer and miles on Ultimate Rewards are rejected at preview and confirmation.
-5. Review the added, duplicate, matched, unmatched, and account activity counts. Open **Needs review** for unmatched activity, missing rules, ambiguous matches or differences. An entry can be matched manually or withdrawn with a reason. **Advanced** retains the structured-entry and statement-reconciliation workflows. Quantities in those forms use the selected card’s program unit.
+Choose **Manage cards** from household Activity to open `/perkfolio/cards`. Cards are listed for the selected household independently of the Activity filters. Each card shows its owner, last four, reward program and unit, any saved balance and date, supported import formats, and most recent confirmed transaction import. The list links directly to **View activity**, **Import transactions**, **Match rewards**, **Card rules**, and **Edit card details**. Use **Add a card** or **Household settings** for household-level changes.
 
-Rewards paste preview is read-only. Its signed confirmation expires after 15 minutes and is bound to the user and card. CSV confirmation also uses a signed preview bound to the user, card and batch. Mutations require a CSRF token and household membership, and card writes use a card-scoped lock. Private pages disable caching.
+On **Edit card details**, update the account's owner, digits, dates, balance, and welcome-offer text. An owner must belong to the household and the owner/product/last-four combination must stay unique. The product and catalog terms are selected when the card is added. Editing keeps the same card and reward account and preserves saved transactions, calculations, matches, and imports. Changing the last four on a card with a confirmed import requires explicit acknowledgment. Future uploads use the new digits for validation, and open previews must be uploaded again if the owner or digits change.
+
+## Import Chase transactions
+
+All five Chase products accept both export headers. Column order is flexible. Chase CSVs can have a UTF-8 BOM and contain up to 2,000 rows or 512 KB. **Card** and **Memo** are optional. Memo is ignored.
+
+```csv
+Card,Transaction Date,Post Date,Description,Category,Type,Amount,Memo
+Transaction Date,Post Date,Description,Category,Type,Amount,Memo
+```
+
+Open **Import transactions** from the card list or the selected-card Activity action bar. Use the Chase export for that account. The canonical filename begins with `Chase`, then exactly four digits, optional spaces, underscores or hyphens, and `Activity`. It can end with one or more date parts in `YYYYMMDD` or `YYYY-MM-DD` form, then `.csv`. The pattern is case-insensitive. Examples include `Chase1234_Activity.csv`, `Chase1234_Activity_20261208.csv`, and `Chase1234_Activity20240702_20260702_20260702.CSV`. Other numbers in the filename do not identify the card.
+
+| Export | Verification |
+| --- | --- |
+| Card column with a matching canonical filename | Every row and the filename must match the selected card. |
+| Card column with a noncanonical filename | Every row must match. The preview shows **Card verified from CSV rows**. |
+| Card omitted with a matching canonical filename | The preview shows **Card verified from Chase filename**. Use the normal **Confirm import** button. |
+| Card omitted with a noncanonical filename | Review the named product, last four, and owner, then check **I confirm this single-card Chase export belongs to this card** before confirming. |
+| Any export with a canonical filename for a different card | Upload is rejected. Select the correct card or choose another file. |
+
+Review the normalized rows and duplicate candidates, then select **Confirm import**. File hashes and normalized fingerprints are scoped to the card. A repeated confirmed file is idempotent, and overlapping exports in either format are flagged by their normalized rows. An upload error stays on the same card's import page with **Try another file**, **Return to card activity**, **Match rewards**, **Card rules**, and **Manage card**. A correctable confirmation error keeps the preview open. Uploaded bytes and Memo values are discarded. Phase 1.2.1 records new imports as `chase-activity-v2`.
+
+## Match issuer rewards
+
+1. First confirm the CSV for the same card.
+2. Open **Match rewards** on the same card. Copy the posted entries from Chase Rewards Activity, paste them into the form, and choose **Preview matches**. For Ultimate Rewards cards, use text with `pt`, `pts`, `point`, or `points`. For United Explorer, use `mile` or `miles`.
+3. Check the proposed transactions, the reported amount and rate, expected rewards and variance. **Import and match rewards** revalidates the unit against the selected card’s program and checks the current ledger again. Points on United Explorer and miles on Ultimate Rewards are rejected at preview and confirmation.
+4. Review the added, duplicate, matched, unmatched, and account activity counts. Open **Needs review** for unmatched activity, missing rules, ambiguous matches or differences. An entry can be matched manually or withdrawn with a reason. **Advanced** retains the structured-entry and statement-reconciliation workflows. Quantities in those forms use the selected card’s program unit.
+
+Rewards paste preview is read-only. Its signed confirmation expires after 15 minutes and is bound to the user and card. CSV confirmation also uses a signed preview bound to the user, card and batch. CSV previews expire after one hour. Confirmation checks the original filename result, destination card, any required acknowledgment, and current duplicate candidates. Mutations require a CSRF token and household membership, and card writes use a card-scoped lock. Private pages disable caching.
 
 Matching uses the same card, normalized merchant, purchase/refund type, and absolute amount. Exact transaction date ranks first, then exact post date, then the nearest date within two calendar days. Competing or equally ranked matches go to review. Statement reconciliation compares totals and any supplied buckets by posted-date cycle, using the configured tolerance in the card’s program unit.
 
@@ -48,7 +74,7 @@ Matching uses the same card, normalized merchant, purchase/refund type, and abso
 
 `/perkfolio` shows purchases and refunds from all cards in the selected household. The feed orders rows by newest activity date, with a stable tie-breaker. Matched issuer evidence appears on the corresponding purchase or refund. Select **Payments**, **Fees**, or **Reward transfers and adjustments** to see those records, or choose **All activity**. Reward transfers and adjustments appear as account rows, while unmatched purchase evidence stays in **Match rewards**.
 
-Filter by household member, card, reward program, activity type and status. Pagination retains every filter, and applying the filter form starts at page 1. Each selected program has its own summary. Expected rewards cover all purchases and refunds for the selected cards. Issuer-reported rewards and variance cover matched purchases and refunds, and open reviews include unresolved items on the selected cards. Activity-type and status filters narrow the rows while the summary continues to cover the selected cards’ eligible ledger across pages. Payments, fees, transfers and adjustments are excluded from these totals.
+When a single card is selected, **Import transactions**, **Match rewards**, **Card rules**, **Edit card**, and **Back to all household activity** remain visible, including when the filters return no rows. Each feed row links to its card. Filter by household member, card, reward program, activity type and status. Pagination retains every filter, and applying the filter form starts at page 1. Each selected program has its own summary. Expected rewards cover all purchases and refunds for the selected cards. Issuer-reported rewards and variance cover matched purchases and refunds, and open reviews include unresolved items on the selected cards. Activity-type and status filters narrow the rows while the summary continues to cover the selected cards’ eligible ledger across pages. Payments, fees, transfers and adjustments are excluded from these totals.
 
 ## Local verification
 
@@ -79,9 +105,21 @@ The synthetic fixtures are in `tests/fixtures/perkfolio`. Keep any private expor
 12. Verify Ultimate Rewards and United MileagePlus remain separate and that paging and the account activity filter leave the purchase totals intact. Verify matched evidence enriches the purchase row without adding a second row.
 13. Check Activity, Add a card, the CSV flow and rewards preview on desktop and at 390px. Verify the filter fields and buttons are reachable, the Activity ledger fits the mobile viewport, and the import and evidence tables can scroll within their panels.
 
-## Rollback
+### Phase 1.2.1 import and management checks
 
-Revert the Phase 1.2 application changes through a staging PR and reload the staging app after that revision is approved. Keep the new catalog rows and all household ledger data in place. Phase 1.2 adds catalog data using the existing schema, so a database downgrade is unnecessary. Reserve `--downgrade` for an unused, offline test database whose Perkfolio tables can be removed. It refuses to remove tables containing household or ledger data. Back up staging before any database maintenance.
+1. From household Activity, open **Manage cards**. Verify both owners' cards are distinct, including cards without imports. Check each card's direct links and importer labels.
+2. On a test card ending in 1234, upload `chase_single_card_activity.csv` as `Chase1234_Activity_20261208.csv`. Verify four purchases, the **Card verified from Chase filename** message, and successful confirmation with the standard button. Reupload and verify the transaction count is unchanged.
+3. On a fresh test card ending in 1234, upload the same fixture as `export_1234.csv`. Confirm without the checkbox and check that the warning and rows remain visible. Check the box and confirm successfully.
+4. Upload the fixture as `Chase7416_Activity_20261208.csv` to a 1234 test card. Verify the two suffixes appear in the error and the page still links to card activity, matching, rules, and edit. Retry using the correct file.
+5. Apply filters that produce no rows for a single card. Verify the contextual action bar remains available.
+6. On a synthetic card with a confirmed import, attempt to change its last four without checking the confirmation box. Confirm the change, verify saved ledger results and past import metadata, and test old-versus-new suffix handling. Repeat an owner or balance edit and check the card's management entry.
+7. At desktop and 390px, verify the card list, edit form, import recovery actions, and preview checkbox. Check that the CSV preview table scrolls within its panel.
+
+## Staging release and rollback
+
+After the approved Phase 1.2.1 revision is on the staging checkout, release and reload it through the existing staging process and run the checklist. A staging database already synchronized for Phase 1.2 needs only the application code update. Reupload any CSV in a pending preview created under the prior mapping.
+
+For rollback, revert the Phase 1.2.1 application changes through a staging PR and reload the approved revision. Both releases use the same schema. Keep the catalog and confirmed ledger data in place. Pending Phase 1.2.1 previews must be uploaded again under the restored version, which accepts the Card-column format. Reserve `--downgrade` for an unused, offline test database whose Perkfolio tables can be removed. It refuses to remove tables containing household or ledger data.
 
 ## Known limitations and assumptions
 

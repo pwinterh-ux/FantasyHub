@@ -22,7 +22,7 @@ from app import create_app, db
 from models import User
 from perkfolio.catalog import INK_PREFERRED, PRODUCTS
 from perkfolio.importers.registry import adapters_for
-from perkfolio.importers.chase import MAX_BYTES, parse_activity
+from perkfolio.importers.chase import MAX_BYTES, MAX_ROWS, parse_activity, parse_filename
 from perkfolio.importers.chase_rewards import parse_rewards_text
 from perkfolio.models import (
     CardProduct, CardRuleOverride, CardTransaction, EarningRule, Household, HouseholdCard, HouseholdMember, ImportBatch, ObservedReward,
@@ -30,11 +30,12 @@ from perkfolio.models import (
 )
 from perkfolio.services import reconciliation
 from perkfolio.services.reward_engine import calculate
-from perkfolio.validation import MAX_EVIDENCE_ROWS, MAX_EVIDENCE_TEXT, InputError, normalize_merchant
+from perkfolio.validation import MAX_EVIDENCE_ROWS, MAX_EVIDENCE_TEXT, InputError, fingerprint, normalize_merchant
 from scripts.migrate_perkfolio import downgrade, migrate
 
 FIXTURES = Path(__file__).with_name("fixtures") / "perkfolio"
 ACTIVITY = (FIXTURES / "chase_activity.csv").read_bytes()
+SINGLE_CARD = (FIXTURES / "chase_single_card_activity.csv").read_bytes()
 EVIDENCE = (FIXTURES / "issuer_evidence.csv").read_text()
 CHASE_REWARDS = (FIXTURES / "chase_rewards.txt").read_text()
 REWARD_TRANSACTIONS = (FIXTURES / "chase_rewards_transactions.csv").read_bytes()
@@ -111,7 +112,7 @@ def preview(browser, token, card, csv_bytes=ACTIVITY, filename="activity.csv"):
     })
 
 
-def confirm(browser, token, path, *, enabled=False, rows=None):
+def confirm(browser, token, path, *, enabled=False, rows=None, confirm_card=False):
     page = browser.get(path)
     assert page.status_code == 200
     markup = page.get_data(as_text=True)
@@ -120,7 +121,8 @@ def confirm(browser, token, path, *, enabled=False, rows=None):
         rows = re.findall(r'name="rows" value="([0-9]+)"[^>]* checked', markup)
     return browser.post(path, data=dict(csrf_token=token, action="confirm", rows=rows, candidates=signature,
                                         preview_token=reward_preview_token(page),
-                                        pre_open="yes" if enabled else ""))
+                                        pre_open="yes" if enabled else "",
+                                        confirm_selected_card="yes" if confirm_card else ""))
 
 
 def import_csv(browser, token, card, raw=ACTIVITY):
@@ -164,7 +166,8 @@ def statement(browser, token, card, **fields):
 
 
 def test_chase_parser_types_amounts_and_merchant_punctuation():
-    file_hash, rows = parse_activity(ACTIVITY, "1234")
+    file_hash, rows, verification = parse_activity(ACTIVITY, "1234")
+    assert verification == "csv_card_column"
     assert file_hash == sha256(ACTIVITY).hexdigest()
     assert len(rows) == 33
     assert Counter(row["kind"] for row in rows) == {"purchase": 20, "payment": 9, "refund": 3, "fee": 1}
@@ -519,7 +522,7 @@ def test_full_fixture_import_and_evidence(app, ledger):
         batch = ImportBatch.query.one()
         assert batch.confirmed_at and batch.created_at and batch.preview is None
         assert batch.filename == "activity.csv" and batch.file_hash == sha256(ACTIVITY).hexdigest()
-        assert batch.mapping_version == "chase-activity-v1"
+        assert batch.mapping_version == "chase-activity-v2"
         assert (batch.row_count, batch.imported_count, batch.duplicate_count) == (33, 33, 0)
         assert db.session.execute(text(
             "select typeof(original_amount) from perkfolio_transactions limit 1")).scalar() == "integer"
@@ -829,7 +832,7 @@ def test_catalog_sync_preserves_prior_ledger(app):
             product = CardProduct.query.filter_by(code=definition.code).one()
             expected_unit = "miles" if definition.program == "united-mileageplus" else "points"
             assert (product.program.code, product.program.unit) == (definition.program, expected_unit)
-            assert adapters_for(product).mapping_version == "chase-activity-v1"
+            assert adapters_for(product).mapping_version == "chase-activity-v2"
             version = ProductVersion.query.filter_by(product_id=product.id).one()
             assert (version.label, version.effective_from) == (definition.version, definition.start)
             assert {rule.code for rule in version.rules} == {rule.code for rule in definition.rules}
@@ -1106,3 +1109,350 @@ def test_csv_confirmation_requires_its_own_signed_preview(app, ledger):
         assert CardTransaction.query.count() == 0
     assert confirm(browser, token, first_url).status_code == 302
     assert confirm(browser, token, second_url).status_code == 302
+
+
+@pytest.mark.parametrize("filename,result,digits", [
+    ("Chase1234_Activity.csv", "canonical_match", "1234"),
+    ("Chase1234_Activity_20261208.csv", "canonical_match", "1234"),
+    ("Chase1234_Activity20240702_20260702_20260702.CSV", "canonical_match", "1234"),
+    ("chase1234_activity.csv", "canonical_match", "1234"),
+    ("Chase1234 - Activity 20261208.CSV", "canonical_match", "1234"),
+    ("Chase1234-Activity-2026-12-01_2026-12-08.csv", "canonical_match", "1234"),
+    (r"C:\fakepath\Chase1234_Activity.csv", "canonical_match", "1234"),
+    ("Chase9639_Activity.csv", "canonical_mismatch", "9639"),
+    ("Chase9639_Activity_20261208.csv", "canonical_mismatch", "9639"),
+    ("activity.csv", "noncanonical", None),
+    ("chase_activity.csv", "noncanonical", None),
+    ("export_1234.csv", "noncanonical", None),
+    ("transactions_20261208.csv", "noncanonical", None),
+    ("Chase_1234_Activity.csv", "noncanonical", None),
+    ("Chase12345_Activity.csv", "noncanonical", None),
+    ("Chase1234_Activity_9639.csv", "noncanonical", None),
+    ("Chasé1234_Activity.csv", "noncanonical", None),
+    ("Other_9639/Chase1234_Activity.csv", "canonical_match", "1234"),
+])
+def test_chase_filename_classification(filename, result, digits):
+    assert parse_filename(filename, "1234") == (result, digits)
+
+
+def test_single_card_csv_fixture_is_verified_and_imported(app, ledger):
+    browser, token, household, card = ledger
+    other_card = added_card(catalog_card(app, browser, token, household, "chase-united-explorer", "4567"))
+    name = "Chase1234_Activity_20261208.CSV"
+    prepared = preview(browser, token, card, SINGLE_CARD, name)
+    assert prepared.status_code == 302
+    page = browser.get(prepared.location)
+    assert b"Card verified from Chase filename." in page.data
+    assert b'name="confirm_selected_card"' not in page.data
+    assert confirm(browser, token, prepared.location).status_code == 302
+
+    with app.app_context():
+        batch = ImportBatch.query.one()
+        assert (batch.state, batch.mapping_version, batch.imported_count, batch.preview) == (
+            "confirmed", "chase-activity-v2", 4, None,
+        )
+        rows = CardTransaction.query.order_by(CardTransaction.source_row).all()
+        assert len(rows) == 4
+        assert all(row.card_id == card and row.kind == "purchase" and row.source_type == "Sale" for row in rows)
+        assert [row.transaction_date.isoformat() for row in rows] == [
+            "2026-12-06", "2026-12-04", "2026-11-28", "2026-11-27",
+        ]
+        assert [row.post_date.isoformat() for row in rows] == [
+            "2026-12-07", "2026-12-06", "2026-11-29", "2026-11-29",
+        ]
+        amounts = [Decimal("69.14"), Decimal("19.77"), Decimal("42.90"), Decimal("35.38")]
+        assert [row.eligible_spend for row in rows] == amounts
+        assert [row.original_amount for row in rows] == [-amount for amount in amounts]
+        assert [row.merchant for row in rows] == [
+            "BM JIN 28NAPERVILLE", "CHIPOTLE MEX GR ONLINE", "LOVE S 0876 OUTSIDE", "DOMINO S 2909",
+        ]
+        assert [row.issuer_category for row in rows] == ["Food & Drink", "Food & Drink", "Gas", "Food & Drink"]
+
+    repeated = preview(browser, token, card, SINGLE_CARD, name)
+    assert repeated.location.endswith(f"card={card}")
+    wrong_card = preview(browser, token, other_card, SINGLE_CARD, name)
+    assert wrong_card.status_code == 400
+    assert b"ending in 1234" in wrong_card.data and b"ending in 4567" in wrong_card.data
+    pending = preview(browser, token, other_card, SINGLE_CARD, "Chase4567_Activity.csv")
+    assert confirm(browser, token, pending.location).status_code == 302
+    with app.app_context():
+        assert CardTransaction.query.count() == 8
+        assert len({row.fingerprint for row in CardTransaction.query}) == 4
+        assert len({batch.file_hash for batch in ImportBatch.query}) == 1
+        assert {row.calculation.program_id for row in CardTransaction.query} == {program.id for program in RewardProgram.query}
+
+
+def test_chase_headers_support_bom_arbitrary_order_and_optional_memo():
+    line = "12/6/2026,12/7/2026,Sample Shop,Food & Drink,Sale,-69.14"
+    header = "Transaction Date,Post Date,Description,Category,Type,Amount"
+    baseline = parse_activity(f"{header}\n{line}\n".encode(), "1234", "Chase1234_Activity.csv")[1]
+    reordered = ("\ufeffMemo,Type,Amount,Category,Post Date,Description,Transaction Date,Card\n"
+                 "Private memo,Sale,-69.14,Food & Drink,12/7/2026,Sample Shop,12/6/2026,1234\n").encode()
+    _, rows, verification = parse_activity(reordered, "1234", "transactions_20261208.csv")
+    assert verification == "csv_card_column" and rows == baseline
+    assert "Private memo" not in repr(rows)
+
+
+@pytest.mark.parametrize("data,message", [
+    (SINGLE_CARD.replace(b"Memo", b"Amount", 1), "duplicate headers"),
+    (SINGLE_CARD.replace(b",Category", b"", 1), "with transaction date"),
+    (SINGLE_CARD.replace(b"Memo", b"Extra", 1), "unexpected headers"),
+    (SINGLE_CARD.replace(b"-69.14,", b"-69.14", 1), "columns does not match"),
+    (SINGLE_CARD.replace(b"-69.14,", b"-69.14,,", 1), "columns does not match"),
+    (SINGLE_CARD.replace(b"BM * JIN 28NAPERVILLE", b'"Unclosed', 1), "well-formed UTF-8"),
+    (ACTIVITY.replace(b"1234,", b"4321,", 1), "Card field must match"),
+    (ACTIVITY.replace(b"1234,", b"4321,"), "Card field must match"),
+])
+def test_bad_chase_csv_shape_and_card_values(data, message):
+    with pytest.raises(InputError, match=message):
+        parse_activity(data, "1234", "Chase1234_Activity.csv")
+
+
+def test_chase_csv_limits_remain_in_effect():
+    header, row, *_ = SINGLE_CARD.splitlines(keepends=True)
+    assert len(parse_activity(header + row * MAX_ROWS, "1234")[1]) == MAX_ROWS
+    with pytest.raises(InputError, match="2,000|2000"):
+        parse_activity(header + row * (MAX_ROWS + 1), "1234")
+    with pytest.raises(InputError, match="512 KB"):
+        parse_activity(b" " * (MAX_BYTES + 1), "1234")
+
+
+def test_chase_row_and_filename_checks_both_apply(app, ledger):
+    browser, token, _, card = ledger
+    for suffix in ("", "_20261208"):
+        for data in (ACTIVITY, SINGLE_CARD):
+            mismatched = preview(browser, token, card, data, f"Chase9639_Activity{suffix}.csv")
+            assert mismatched.status_code == 400
+            assert "ending in 9639, but you selected the card ending in 1234" in mismatched.get_data(as_text=True)
+    invalid_row = preview(browser, token, card, ACTIVITY.replace(b"1234,", b"9639,", 1), "Chase1234_Activity.csv")
+    assert invalid_row.status_code == 400
+    assert b"Card field must match" in invalid_row.data
+    with app.app_context():
+        assert ImportBatch.query.count() == 0
+
+    for filename in ("Chase1234_Activity.csv", "transactions_20261208.csv"):
+        response = preview(browser, token, card, ACTIVITY, filename)
+        assert b"Card verified from CSV rows." in browser.get(response.location).data
+    assert confirm(browser, token, response.location).status_code == 302
+
+
+@pytest.mark.parametrize("filename", [
+    "export_1234.csv", "Chasé1234_Activity.csv", "Chasé9639_Activity.csv",
+])
+def test_noncanonical_single_card_requires_explicit_confirmation(app, ledger, filename):
+    browser, token, _, card = ledger
+    response = preview(browser, token, card, SINGLE_CARD, filename)
+    page = browser.get(response.location)
+    assert b"filename does not identify a Chase card" in page.data
+    assert b"ending in 1234, owned by Owner 1" in page.data
+    assert b"I confirm this single-card Chase export belongs to this card." in page.data
+    rejected = confirm(browser, token, response.location)
+    assert rejected.status_code == 400
+    assert b"Confirm that this single-card Chase export belongs to the selected card." in rejected.data
+    assert b"DOMINO" in rejected.data and b"Review import" in rejected.data
+    with app.app_context():
+        batch = ImportBatch.query.one()
+        assert batch.preview["verification"] == "selected_card_confirmation"
+        assert batch.preview["source_filename"] == filename
+        assert batch.state == "preview_v2" and CardTransaction.query.count() == 0
+    assert confirm(browser, token, response.location, confirm_card=True).status_code == 302
+
+
+def test_normalized_duplicates_span_both_chase_formats(app, ledger):
+    browser, token, _, card = ledger
+    header, *rows = SINGLE_CARD.splitlines(keepends=True)
+    with_card = b"Card," + header + b"".join(b"1234," + row for row in rows)
+    import_csv(browser, token, card, with_card)
+    response = preview(browser, token, card, SINGLE_CARD, "Chase1234_Activity.csv")
+    page = browser.get(response.location)
+    assert b"4 duplicate candidates" in page.data
+    assert b"Same normalized transaction exists" in page.data
+    assert confirm(browser, token, response.location).status_code == 400
+    with app.app_context():
+        assert CardTransaction.query.count() == 4
+
+
+def test_import_error_recovers_card_context_without_batch(app, ledger):
+    browser, token, household, card = ledger
+    invalid = preview(browser, token, card, SINGLE_CARD, "Chase9639_Activity.csv")
+    markup = invalid.get_data(as_text=True)
+    assert invalid.status_code == 400
+    for text in ("Import transactions", "Chase Ink Business Preferred", "Owner 1", "ending in 1234",
+                 "Try another file", "Return to card activity", "Match rewards", "Card rules", "Manage card"):
+        assert text in markup
+    for url in (f"/perkfolio?household={household}&amp;card={card}", f"/perkfolio/cards/{card}/edit",
+                f"/perkfolio/cards/{card}/rules", f"/perkfolio/cards/{card}/reconcile"):
+        assert url in markup
+
+    too_big = preview(browser, token, card, b"x" * (MAX_BYTES + 32 * 1024), "activity.csv")
+    assert too_big.status_code == 413 and b"Try another file" in too_big.data and b"512 KB" in too_big.data
+    with app.app_context():
+        assert ImportBatch.query.count() == 0
+    outsider, outsider_token = login(app, user=2)
+    assert preview(outsider, outsider_token, card, SINGLE_CARD).status_code == 404
+    assert preview(browser, "wrong", card, SINGLE_CARD).status_code == 403
+
+
+def test_expired_and_old_version_previews_link_to_reupload(app, ledger):
+    browser, token, _, card = ledger
+    old = preview(browser, token, card, ACTIVITY)
+    with app.app_context():
+        batch = ImportBatch.query.one()
+        batch.mapping_version = "chase-activity-v1"
+        batch.state = "preview"
+        batch.preview = batch.preview["rows"]
+        db.session.commit()
+    result = browser.get(old.location)
+    assert result.status_code == 410 and b"This preview is no longer available" in result.data
+    live = preview(browser, token, card, ACTIVITY)
+    with app.app_context():
+        batch = ImportBatch.query.order_by(ImportBatch.id.desc()).first()
+        batch.created_at = batch.created_at.replace(year=2000)
+        db.session.commit()
+    result = browser.get(live.location)
+    assert result.status_code == 410 and b"Try another file" in result.data
+
+
+def add_second_owner(app, browser, token, household):
+    response = browser.post(f"/perkfolio/households/{household}", data=dict(
+        csrf_token=token, action="member", name="Other cardholder",
+    ))
+    assert response.status_code == 302
+    with app.app_context():
+        return HouseholdMember.query.filter_by(household_id=household, name="Other cardholder").one().id
+
+
+def edit_details(browser, token, card, **fields):
+    payload = dict(csrf_token=token, owner=1, last_four="1234", opened_on="2020-01-01", closing_day=25, due_day=21)
+    payload.update(fields)
+    return browser.post(f"/perkfolio/cards/{card}/edit", data=payload)
+
+
+def test_manage_cards_and_contextual_actions_survive_empty_activity(app, ledger):
+    browser, token, household, card = ledger
+    owner = add_second_owner(app, browser, token, household)
+    other = added_card(catalog_card(app, browser, token, household, INK_PREFERRED, "5678", owner,
+                                   balance="200.25", balance_as_of="2026-12-08"))
+    united = added_card(catalog_card(app, browser, token, household, "chase-united-explorer", "4567"))
+    assert preview(browser, token, card, SINGLE_CARD, "Chase9639_Activity.csv").status_code == 400
+    import_csv(browser, token, other, ACTIVITY.replace(b"1234,", b"5678,"))
+    submit_evidence(browser, token, united, "2026-12-08,Miles adjustment,adjustment,,15.00,")
+
+    page = browser.get(f"/perkfolio/cards?household={household}")
+    assert page.status_code == 200 and page.headers["Cache-Control"] == "private, no-store"
+    markup = page.get_data(as_text=True)
+    for identifier, suffix in [(card, "1234"), (other, "5678"), (united, "4567")]:
+        article = re.search(rf'<article[^>]+aria-labelledby="card-{identifier}".*?</article>', markup, re.DOTALL)[0]
+        assert suffix in article
+        for action in ("import", "reconcile", "rules", "edit"):
+            assert f'/perkfolio/cards/{identifier}/{action}' in article
+        assert f"card={identifier}" in article
+        assert ("Other cardholder" in article) == (identifier == other)
+        assert ("200.25 points" in article) == (identifier == other)
+        assert ("Confirmed · 33 rows" in article) == (identifier == other)
+        assert "Chase activity CSV" in article and "Chase Rewards Activity text" in article
+        assert ("United MileagePlus (miles)" in article) == (identifier == united)
+    for fragment in ("Manage cards", "Add a card", "Household settings"):
+        assert fragment in browser.get(f"/perkfolio?household={household}").get_data(as_text=True)
+    for identifier in (card, united):
+        focused = browser.get(f"/perkfolio?household={household}&card={identifier}&kind=fee").get_data(as_text=True)
+        assert "No activity matches these filters." in focused
+        for label in ("Import transactions", "Match rewards", "Card rules", "Edit card", "Back to all household activity"):
+            assert label in focused
+    outsider, unauthorized_token = login(app, user=2)
+    assert outsider.get(f"/perkfolio/cards?household={household}").status_code == 404
+    assert outsider.get(f"/perkfolio/cards/{card}/edit").status_code == 404
+    assert edit_details(outsider, unauthorized_token, card).status_code == 404
+    assert edit_details(browser, "", card).status_code == 403
+
+
+def test_edit_card_preserves_legacy_ledger_and_invalidates_old_suffix_preview(app, ledger):
+    browser, token, household, card = ledger
+    new_owner = add_second_owner(app, browser, token, household)
+    import_csv(browser, token, card)
+    submit_evidence(browser, token, card)
+    pending = preview(browser, token, card, SINGLE_CARD, "Chase1234_Activity.csv").location
+
+    def snapshot():
+        models = (ImportBatch, CardTransaction, RewardCalculation, RewardComponent, ObservedReward, RewardMatch, ReviewItem)
+        return {model: [tuple(getattr(row, column.name) for column in model.__table__.columns)
+                        for row in model.query.order_by(model.id)] for model in models}
+
+    with app.app_context():
+        ImportBatch.query.filter_by(card_id=card, state="confirmed").one().mapping_version = "chase-activity-v1"
+        db.session.commit()
+        before = snapshot()
+        account = db.session.get(HouseholdCard, card).reward_account_id
+        product = db.session.get(HouseholdCard, card).product_id
+        assert len(before[CardTransaction]) == 33 and len(before[ObservedReward]) == 8 and len(before[RewardMatch]) == 7
+
+    edit_url = f"/perkfolio/cards/{card}/edit"
+    edit_page = browser.get(edit_url)
+    assert b'confirm_last_four' in edit_page.data and b'Welcome' in edit_page.data.title()
+    fields = dict(owner=new_owner, last_four="9876", opened_on="2021-01-02", closing_day=19, due_day=16,
+                  product_started_on="2022-03-04", reward_enrolled_on="2022-04-05", anniversary_on="2022-07-08",
+                  fee_posted_on="2022-08-09", balance="250.70", balance_as_of="2026-12-07",
+                  welcome_offer="Synthetic welcome offer", product=9999)
+    denied = edit_details(browser, token, card, **fields)
+    assert denied.status_code == 400 and b"Confirm the last-four change" in denied.data
+    assert b'value="9876"' in denied.data
+    with app.app_context():
+        assert db.session.get(HouseholdCard, card).last_four == "1234"
+        assert snapshot() == before
+
+    assert edit_details(browser, token, card, **fields, confirm_last_four="yes").status_code == 302
+    rejected = confirm(browser, token, pending)
+    assert rejected.status_code == 400 and b"owner changed. Upload the file again." in rejected.data
+    with app.app_context():
+        saved = db.session.get(HouseholdCard, card)
+        assert (saved.id, saved.product_id, saved.reward_account_id) == (card, product, account)
+        assert saved.owner_id == saved.reward_account.owner_id == new_owner
+        assert (saved.last_four, saved.closing_day, saved.due_day) == ("9876", 19, 16)
+        assert saved.opened_on == date(2021, 1, 2)
+        assert saved.product_started_on == date(2022, 3, 4)
+        assert saved.reward_enrolled_on == date(2022, 4, 5)
+        assert saved.anniversary_on == date(2022, 7, 8)
+        assert saved.fee_posted_on == date(2022, 8, 9)
+        assert saved.welcome_offer == "Synthetic welcome offer"
+        assert saved.reward_account.balance == Decimal("250.70")
+        assert saved.reward_account.balance_as_of == date(2026, 12, 7)
+        assert snapshot() == before
+    assert preview(browser, token, card, SINGLE_CARD, "Chase1234_Activity.csv").status_code == 400
+    assert preview(browser, token, card, ACTIVITY, "activity.csv").status_code == 400
+    assert preview(browser, token, card, SINGLE_CARD, "Chase9876_Activity.csv").status_code == 302
+
+
+def test_edit_without_imports_checks_uniqueness_and_validates_fields(app, ledger):
+    browser, token, household, card = ledger
+    other = added_card(catalog_card(app, browser, token, household, INK_PREFERRED, "9876"))
+    assert b"confirm_last_four" not in browser.get(f"/perkfolio/cards/{other}/edit").data
+    result = edit_details(browser, token, card, last_four="9876")
+    assert result.status_code == 400 and b"already has this card product" in result.data
+    assert edit_details(browser, token, card, owner=9999).status_code == 404
+    assert edit_details(browser, token, card, opened_on="2026-02-30").status_code == 400
+    assert edit_details(browser, token, card, balance="100.00").status_code == 400
+    assert edit_details(browser, token, other, last_four="6789", balance="0", balance_as_of="2026-12-08").status_code == 302
+    with app.app_context():
+        assert db.session.get(HouseholdCard, card).last_four == "1234"
+        saved = db.session.get(HouseholdCard, other)
+        assert saved.last_four == "6789" and saved.reward_account.balance == Decimal("0.00")
+
+
+def test_preview_confirm_rechecks_the_stored_original_filename(app, ledger):
+    browser, token, _, card = ledger
+    response = preview(browser, token, card, SINGLE_CARD, "Chase1234_Activity.csv")
+    path = response.location
+    signature = re.search(rb'name="candidates" value="([a-f0-9]+)"', browser.get(path).data)[1].decode()
+    with app.app_context():
+        batch = ImportBatch.query.one()
+        batch.preview = {**batch.preview, "source_filename": "Chase9639_Activity.csv"}
+        batch_id, payload_hash = batch.id, fingerprint(batch.preview)
+        db.session.commit()
+    signer = URLSafeTimedSerializer(app.secret_key, salt=f"perkfolio.csv:1:{card}:{batch_id}")
+    confirmed = browser.post(path, data=dict(
+        csrf_token=token, action="confirm", rows=[2], candidates=signature,
+        preview_token=signer.dumps([signature, payload_hash]), confirm_selected_card="yes",
+    ))
+    assert confirmed.status_code == 400 and b"ending in 9639" in confirmed.data
+    with app.app_context():
+        assert CardTransaction.query.count() == 0
