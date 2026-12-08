@@ -2,6 +2,7 @@
 import csv
 import io
 from collections import Counter, defaultdict
+from dataclasses import dataclass
 from decimal import Decimal
 
 from sqlalchemy.orm import joinedload, selectinload
@@ -11,14 +12,13 @@ from ..models import (
     CardTransaction, ObservedReward, ReconciliationBucket, ReconciliationCycle, ReviewItem,
     RewardCalculation, RewardMatch, utcnow,
 )
-from ..validation import InputError, RATE, clean_text, decimal_input, fingerprint, iso_date, normalize_merchant
+from ..validation import MAX_EVIDENCE_ROWS, MAX_EVIDENCE_TEXT, REWARD_TRANSACTION_KINDS
+from ..validation import InputError, fingerprint, validate_reward_evidence
 from .imports import cycle_close
 
 DATE_TOLERANCE = 2
 ZERO = Decimal("0.00")
 BUCKETS = {"total": "Total", "base": "Base earnings", "category": "Category bonuses", "other": "Other bonuses"}
-EVIDENCE_KINDS = {"purchase": "Purchase", "refund": "Refund reversal", "transfer": "Account transfer",
-                  "adjustment": "Account adjustment"}
 REVIEW_CAUSES = {
     "category_mismatch": "Category mismatch", "missing_transaction": "Missing transaction",
     "refund_reversal": "Refund or reversal", "spending_cap": "Spending cap",
@@ -31,15 +31,15 @@ STATUS_LABELS = {
     "calculated_only": "Calculated only", "needs_review": "Needs review",
 }
 MATCH_LABELS = {
-    "transaction_date": "Exact transaction date", "post_date": "Exact post date",
-    "date_tolerance": "Date within two days", "manual": "Manually confirmed",
+    "transaction_date": "Exact transaction date match", "post_date": "Exact post date match",
+    "date_tolerance": "Nearby date match", "manual": "Manually confirmed",
 }
 
 
 def parse_evidence(text):
     """Parse structured manual rows; the submitted text is never persisted."""
-    if len(text) > 32_000:
-        raise InputError("Enter up to 100 evidence rows at a time.")
+    if len(text) > MAX_EVIDENCE_TEXT:
+        raise InputError(f"Enter up to {MAX_EVIDENCE_ROWS} evidence rows at a time.")
     try:
         reader = csv.reader(io.StringIO(text, newline=""), strict=True)
         rows = []
@@ -47,31 +47,11 @@ def parse_evidence(text):
             if not cells or not any(cell.strip() for cell in cells):
                 continue
             try:
-                if len(rows) >= 100 or len(cells) != 6:
-                    raise InputError("Use six columns per row and enter up to 100 rows.")
-                date_text, description, kind, amount, points, multiplier = (cell.strip() for cell in cells)
-                activity_date = iso_date(date_text, "activity date")
-                description = clean_text(description, "Description", 255)
-                merchant = normalize_merchant(description)
-                if not merchant or len(merchant) > 255:
-                    raise InputError("Enter a recognizable description.")
-                if merchant == "COMBINE POINTS":
-                    kind = "transfer"
-                if kind not in EVIDENCE_KINDS:
-                    raise InputError("Choose purchase, refund, transfer or adjustment.")
-                amount = abs(decimal_input(amount, "purchase amount")) if amount else None
-                points = decimal_input(points, "observed points")
-                multiplier = decimal_input(multiplier, "reported multiplier", RATE) if multiplier else None
-                if kind in {"transfer", "adjustment"} and (amount is not None or multiplier is not None):
-                    raise InputError("Leave amount and multiplier empty for account activity.")
-                if (kind == "purchase" and points < 0) or (kind == "refund" and points > 0):
-                    raise InputError("Purchase points must be positive and refund points negative, or zero.")
-                if multiplier is not None and not ZERO <= multiplier <= Decimal("100"):
-                    raise InputError("The reported multiplier must be between 0 and 100.")
+                if len(rows) >= MAX_EVIDENCE_ROWS or len(cells) != 6:
+                    raise InputError(f"Use six columns per row and enter up to {MAX_EVIDENCE_ROWS} rows.")
+                rows.append(validate_reward_evidence(*(cell.strip() for cell in cells)))
             except InputError as exc:
                 raise InputError(f"Evidence row {number}. {exc}") from None
-            rows.append(dict(activity_date=activity_date, description=description, merchant=merchant, kind=kind,
-                             amount=amount, points=points, multiplier=multiplier))
     except csv.Error:
         raise InputError("Enter properly quoted comma-separated evidence rows.") from None
     if not rows:
@@ -79,20 +59,30 @@ def parse_evidence(text):
     return rows
 
 
-def add_evidence(card, actor_id, rows):
+def _observed_rewards(card_id):
+    return ObservedReward.query.filter_by(card_id=card_id).options(
+        joinedload(ObservedReward.match)).order_by(ObservedReward.id).all()
+
+
+def _evidence_entries(existing, rows):
     occurrences = Counter()
-    existing = {(row.fingerprint, row.occurrence) for row in ObservedReward.query.filter_by(card_id=card.id)}
-    added = 0
+    by_key = {(row.fingerprint, row.occurrence): row for row in existing}
+    entries = []
     for row in rows:
         key = fingerprint(*(str(row[field]) for field in ("activity_date", "merchant", "kind", "amount", "points",
                                                           "multiplier")))
         occurrences[key] += 1
-        if (key, occurrences[key]) in existing:
-            continue
-        db.session.add(ObservedReward(card_id=card.id, reward_account_id=card.reward_account_id,
-                                      entered_by=actor_id, fingerprint=key, occurrence=occurrences[key],
-                                      source="manual_issuer_evidence", **row))
-        added += 1
+        entry = by_key.get((key, occurrences[key]))
+        entries.append(entry if entry is not None else ObservedReward(fingerprint=key, occurrence=occurrences[key], **row))
+    return entries
+
+
+def add_evidence(card, actor_id, rows, *, source="manual_issuer_evidence"):
+    added = [entry for entry in _evidence_entries(_observed_rewards(card.id), rows) if entry.id is None]
+    for entry in added:
+        entry.card_id, entry.reward_account_id = card.id, card.reward_account_id
+        entry.entered_by, entry.source = actor_id, source
+    db.session.add_all(added)
     db.session.flush()
     return added
 
@@ -123,7 +113,7 @@ def _match_details(evidence, transaction, method, actor_id=None, reason=None):
 
 
 def manual_match(evidence, transaction, actor_id, reason):
-    if (evidence.card_id != transaction.card_id or evidence.kind not in {"purchase", "refund"}
+    if (evidence.card_id != transaction.card_id or evidence.kind not in REWARD_TRANSACTION_KINDS
             or evidence.kind != transaction.kind):
         raise InputError("Choose an eligible transaction of the same type on this card.")
     if transaction.match and transaction.match.evidence_id != evidence.id:
@@ -180,22 +170,41 @@ def _save_reviews(card_id, desired, prefix):
             item.resolved_at = now
 
 
-def reconcile_matches(card, tolerance):
-    observed = ObservedReward.query.filter_by(card_id=card.id, withdrawn_at=None).options(
-        joinedload(ObservedReward.match)).order_by(ObservedReward.id).all()
-    transactions = CardTransaction.query.filter_by(card_id=card.id).options(
+def _transactions(card_id):
+    return CardTransaction.query.filter_by(card_id=card_id).options(
         joinedload(CardTransaction.calculation), joinedload(CardTransaction.match)).all()
+
+
+@dataclass(frozen=True)
+class MatchDecision:
+    transaction: CardTransaction | None = None
+    method: str | None = None
+    issue: tuple[str, str] | None = None
+    alternatives: tuple[CardTransaction, ...] = ()
+
+
+_MISSING_RULE = ("missing_rule", "No effective base rule covers this transaction.")
+
+
+def _comparison_issue(evidence, transaction, tolerance):
+    if transaction.calculation.confidence == "needs_review":
+        return _MISSING_RULE
+    if abs(evidence.points - transaction.calculation.total) > tolerance:
+        return ("refund_reversal" if evidence.kind == "refund" else "unexplained",
+                "Issuer points differ from the calculated points beyond tolerance.")
+    return None
+
+
+def _plan_matches(observed, transactions, tolerance):
     candidates = defaultdict(list)
-    reviews = {}
     for transaction in transactions:
-        if transaction.kind in {"purchase", "refund"}:
+        if transaction.kind in REWARD_TRANSACTION_KINDS:
             candidates[(transaction.kind, transaction.merchant, abs(transaction.original_amount))].append(transaction)
-        if transaction.calculation.confidence == "needs_review":
-            reviews[f"match:rule:{transaction.id}"] = ("missing_rule", "No effective base rule covers this transaction.")
 
     proposals = {}
     claims = Counter()
-    pending = [evidence for evidence in observed if evidence.kind in {"purchase", "refund"}]
+    pending = [evidence for evidence in observed
+               if evidence.kind in REWARD_TRANSACTION_KINDS and evidence.withdrawn_at is None]
     for evidence in pending:
         if (evidence.match and evidence.match.method == "manual") or evidence.requires_manual_match:
             continue
@@ -211,32 +220,54 @@ def reconcile_matches(card, tolerance):
                 best_rank, best = rank, []
             if rank == best_rank:
                 best.append((transaction, method))
-        proposals[evidence.id] = best
+        proposals[evidence] = best
         claims.update(txn.id for txn, _ in best)
 
-    assignments = {}
+    decisions = {}
     for evidence in pending:
-        reference = f"match:evidence:{evidence.id}"
+        best = proposals.get(evidence, [])
         if evidence.match and evidence.match.method == "manual":
-            assignments[evidence.id] = (evidence.match.transaction, "manual")
-            continue
-        best = proposals.get(evidence.id, [])
-        if evidence.requires_manual_match:
-            reviews[reference] = ("ambiguous_match", "Select the source transaction to confirm this evidence.")
+            transaction = evidence.match.transaction
+            decisions[evidence] = MatchDecision(
+                transaction, "manual", _comparison_issue(evidence, transaction, tolerance),
+            )
+        elif evidence.requires_manual_match:
+            decisions[evidence] = MatchDecision(
+                issue=("ambiguous_match", "Select the source transaction to confirm this evidence."),
+            )
         elif not best:
-            reviews[reference] = ("missing_transaction", "No eligible transaction matched merchant, amount and date.")
+            decisions[evidence] = MatchDecision(
+                issue=("missing_transaction", "No eligible transaction matched merchant, amount and date."),
+            )
         elif len(best) > 1 or claims[best[0][0].id] > 1:
-            reviews[reference] = ("ambiguous_match", "More than one assignment fits the evidence. Confirm manually.")
-            for transaction, _ in best:
-                reviews[f"match:txn:{transaction.id}"] = reviews[reference]
+            decisions[evidence] = MatchDecision(
+                issue=("ambiguous_match", "More than one assignment fits the evidence. Confirm manually."),
+                alternatives=tuple(transaction for transaction, _ in best),
+            )
         else:
-            assignments[evidence.id] = best[0]
+            transaction, method = best[0]
+            decisions[evidence] = MatchDecision(transaction, method, _comparison_issue(evidence, transaction, tolerance))
+    return decisions
 
+
+def preview_evidence(card, rows, tolerance):
+    observed = _observed_rewards(card.id)
+    entries = _evidence_entries(observed, rows)
+    decisions = _plan_matches(observed + [entry for entry in entries if entry.id is None],
+                              _transactions(card.id), tolerance)
+    return [(row, entry.id is not None, decisions.get(entry) if entry.id is None else None)
+            for row, entry in zip(rows, entries, strict=True)]
+
+
+def reconcile_matches(card, tolerance):
+    transactions = _transactions(card.id)
+    decisions = _plan_matches(_observed_rewards(card.id), transactions, tolerance)
+    reviews = {f"match:rule:{transaction.id}": _MISSING_RULE for transaction in transactions
+               if transaction.calculation.confidence == "needs_review"}
     replacing = []
-    for evidence in pending:
-        candidate = assignments.get(evidence.id)
+    for evidence, decision in decisions.items():
         match = evidence.match
-        if match and (not candidate or (match.transaction_id, match.method) != (candidate[0].id, candidate[1])):
+        if match and (match.transaction, match.method) != (decision.transaction, decision.method):
             replacing.append((match.transaction, evidence))
             db.session.delete(match)
     if replacing:
@@ -245,20 +276,17 @@ def reconcile_matches(card, tolerance):
             db.session.expire(transaction, ["match"])
             db.session.expire(evidence, ["match"])
 
-    for evidence in pending:
-        if evidence.id not in assignments:
-            continue
-        transaction, method = assignments[evidence.id]
-        if not evidence.match:
-            db.session.add(_match_details(evidence, transaction, method))
-        if transaction.calculation.confidence == "needs_review":
-            reviews[f"match:evidence:{evidence.id}"] = reviews[f"match:rule:{transaction.id}"]
-        elif abs(evidence.points - transaction.calculation.total) > tolerance:
-            issue = ("refund_reversal" if evidence.kind == "refund" else "unexplained",
-                     "Issuer points differ from the calculated points beyond tolerance.")
-            reviews[f"match:txn:{transaction.id}"] = issue
-            reviews[f"match:evidence:{evidence.id}"] = issue
+    for evidence, decision in decisions.items():
+        if decision.transaction and not evidence.match:
+            db.session.add(_match_details(evidence, decision.transaction, decision.method))
+        if decision.issue:
+            reviews[f"match:evidence:{evidence.id}"] = decision.issue
+            for transaction in decision.alternatives:
+                reviews[f"match:txn:{transaction.id}"] = decision.issue
+            if decision.transaction and decision.issue != _MISSING_RULE:
+                reviews[f"match:txn:{decision.transaction.id}"] = decision.issue
     _save_reviews(card.id, reviews, "match:")
+    return decisions
 
 
 def transaction_status(transaction, cycles, reviews):
@@ -267,7 +295,7 @@ def transaction_status(transaction, cycles, reviews):
     if transaction.match:
         return "transaction_confirmed"
     cycle = cycles.get(transaction.cycle_close)
-    if transaction.kind in {"purchase", "refund"} and cycle:
+    if transaction.kind in REWARD_TRANSACTION_KINDS and cycle:
         return cycle.status
     return "calculated_only"
 

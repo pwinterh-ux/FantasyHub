@@ -1,44 +1,65 @@
 {% extends "perkfolio/layout.html" %}
 {% from "perkfolio/_ui.html" import csrf, page_header, status %}
-{% block pf_title %}Reconciliation{% endblock %}
+{% block pf_title %}Match rewards{% endblock %}
 {% block panel %}
-{{ page_header(card, 'Reconciliation', 'reconcile') }}
-<div class="pf-two">
-  <section class="pf-section pf-form-card">
-    <h2>Enter reward activity</h2>
-    <p>Transcribe issuer activity below. Quote descriptions that contain commas.</p>
-    <form method="post" class="pf-form">
-      {{ csrf(token) }}<input type="hidden" name="action" value="evidence">
-      <label>One row per activity item
-        <small>Date (YYYY-MM-DD), description, type, amount, points, multiplier</small>
-        <textarea name="evidence" rows="5" maxlength="32000" required aria-describedby="pf-evidence-help" placeholder="2026-11-18, Example Merchant, purchase, 22.50, 67.50, 3"></textarea>
-      </label>
-      <p class="pf-muted" id="pf-evidence-help">Types are purchase, refund, transfer, and adjustment. Leave amount and multiplier empty for transfers and adjustments. Keep the separating commas.</p>
-      <button class="pf-button">Save reward evidence</button>
-    </form>
-  </section>
-  <section class="pf-section pf-form-card" id="statement">
-    <h2>{% if selected %}Update statement evidence{% else %}Enter statement evidence{% endif %}</h2>
-    <p>Use the issuer’s statement close and reported points. Add bucket totals when available.</p>
-    <form method="post" class="pf-form">
-      {{ csrf(token) }}<input type="hidden" name="action" value="statement">
-      <div class="pf-fields">
-        <label>Statement close<input type="date" name="closing" value="{{ selected.closing_on if selected else '' }}" required></label>
-        <label>Rounding tolerance<input inputmode="decimal" name="tolerance" value="{{ selected.tolerance if selected else default_tolerance }}"></label>
-        {% for code, label in statement_buckets.items() %}
-        <label>{{ label }} points<input inputmode="decimal" name="{{ code }}" value="{{ prefill[code] if prefill.get(code) is not none else '' }}"{% if code == 'total' %} required{% else %} placeholder="Optional"{% endif %}></label>
-        {% endfor %}
-      </div>
-      <label>Likely cause if totals differ<select name="cause">
-        <option value="unexplained">Unexplained difference</option>
-        {% for code, label in cause_labels.items() %}{% if code != 'unexplained' %}<option value="{{ code }}">{{ label }}</option>{% endif %}{% endfor %}
-      </select></label>
-      <button class="pf-button">Reconcile statement</button>
-    </form>
-  </section>
-</div>
+{{ page_header(card, 'Match rewards', 'reconcile') }}
+<section class="pf-section pf-form-card">
+  <h2>Paste rewards activity from Chase</h2>
+  <p>Import card transactions first, then paste activity from Chase Rewards. Perkfolio will match observed points to the corresponding card purchases.</p>
+  {% if paste_error %}<p class="pf-alert" role="alert">{{ paste_error }}</p>{% endif %}
+  <form method="post" class="pf-form" action="{{ url_for('perkfolio.preview_rewards', card_id=card.id) }}">
+    {{ csrf(token) }}
+    <label>Copied Chase activity
+      <textarea name="rewards_text" rows="8" maxlength="{{ max_evidence_text }}" required spellcheck="false" autocomplete="off"></textarea>
+    </label>
+    <button class="pf-button">Preview matches</button>
+  </form>
+</section>
+<section class="pf-section" id="matches">
+  <div class="pf-section-header"><div><h2>Reward matches</h2><p>{{ card.product.program.name }} · Variance is observed minus expected.</p></div></div>
+  {% if evidence %}
+  <div class="pf-scroll" tabindex="0" role="region" aria-label="Reward matches">
+    <table class="pf-table">
+      <thead><tr><th scope="col">Activity</th><th scope="col">Amount</th><th scope="col">Expected</th><th scope="col">Observed</th><th scope="col">Variance</th><th scope="col">Evidence</th></tr></thead>
+      <tbody>
+      {% for row in evidence %}
+        {% set match = row.match %}
+        {% set issue = reviews.get('match:evidence:' ~ row.id) %}
+        <tr>
+          <th scope="row">
+            <a class="pf-link" href="{{ url_for('perkfolio.match', card_id=card.id, evidence_id=row.id) }}">{{ row.description }}</a>
+            <small>{{ row.activity_date }} · {{ evidence_kinds[row.kind] }}</small>
+          </th>
+          <td class="pf-number">{{ row.amount|perkfolio_number }}</td>
+          <td class="pf-number">{{ (match.transaction.calculation.total if match else none)|perkfolio_number }}
+            {% if match %}<small>{{ match.transaction.calculation.multiplier|perkfolio_rate }}× calculated</small>{% endif %}
+          </td>
+          <td class="pf-number">{{ row.points|perkfolio_number }}{% if row.multiplier is not none %}<small>{{ row.multiplier|perkfolio_rate }}× reported</small>{% endif %}</td>
+          <td class="pf-number">{{ (row.points - match.transaction.calculation.total if match else none)|perkfolio_number }}</td>
+          <td>
+            {% if row.withdrawn_at %}
+              <span class="pf-status pf-status--calculated_only">Withdrawn</span>
+            {% elif row.kind in ('transfer', 'adjustment') %}
+              <span class="pf-status pf-status--calculated_only">Account activity</span>
+            {% else %}
+              {{ status('needs_review' if issue or not match else 'transaction_confirmed', status_labels) }}
+              {% if match %}
+              <small>{{ match_labels[match.method] }} · {{ match.confidence }}</small>
+              <small>{{ match.transaction.description }} · #{{ match.transaction_id }}</small>
+              <small>{{ match.transaction.transaction_date }} transacted · {{ match.transaction.post_date }} posted</small>
+              {% endif %}
+              {% if issue %}<small>{{ cause_labels[issue.cause] }}</small>{% endif %}
+            {% endif %}
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}<p class="pf-empty">No issuer reward activity entered yet.</p>{% endif %}
+</section>
 <section class="pf-section" id="review">
-  <div class="pf-section-header"><div><h2>Review queue</h2><p>{{ reviews|length }} open items</p></div></div>
+  <div class="pf-section-header"><div><h2>Needs review</h2><p>{{ reviews|length }} open items</p></div></div>
   {% if reviews %}
   <ul class="pf-list">
     {% for ref, issue in reviews|dictsort %}
@@ -54,48 +75,41 @@
   </ul>
   {% else %}<p class="pf-empty">No unresolved differences or ambiguous evidence.</p>{% endif %}
 </section>
+<div class="pf-two">
+  <details class="pf-section pf-form-card">
+    <summary>Advanced · Enter structured reward activity</summary>
+    <form method="post" class="pf-form" action="{{ url_for('perkfolio.reconcile', card_id=card.id) }}">
+      {{ csrf(token) }}<input type="hidden" name="action" value="evidence">
+      <label>One comma-separated row per activity item
+        <small>Date (YYYY-MM-DD), description, type, amount, points, multiplier</small>
+        <textarea name="evidence" rows="5" maxlength="{{ max_evidence_text }}" required aria-describedby="pf-evidence-help" placeholder="2026-11-18, Example Merchant, purchase, 22.50, 67.50, 3"></textarea>
+      </label>
+      <p class="pf-muted" id="pf-evidence-help">Types are purchase, refund, transfer, and adjustment. Quote descriptions that contain commas. Leave amount and multiplier empty for transfers and adjustments. Keep the separating commas.</p>
+      <button class="pf-button">Save reward evidence</button>
+    </form>
+  </details>
+  <details class="pf-section pf-form-card" id="statement"{% if selected %} open{% endif %}>
+    <summary>Advanced · Statement reconciliation</summary>
+    <p>Use the issuer’s statement close and reported points. Add bucket totals when available.</p>
+    <form method="post" class="pf-form" action="{{ url_for('perkfolio.reconcile', card_id=card.id) }}">
+      {{ csrf(token) }}<input type="hidden" name="action" value="statement">
+      <div class="pf-fields">
+        <label>Statement close<input type="date" name="closing" value="{{ selected.closing_on if selected else '' }}" required></label>
+        <label>Rounding tolerance<input inputmode="decimal" name="tolerance" value="{{ selected.tolerance if selected else default_tolerance }}"></label>
+        {% for code, label in statement_buckets.items() %}
+        <label>{{ label }} points<input inputmode="decimal" name="{{ code }}" value="{{ prefill[code] if prefill.get(code) is not none else '' }}"{% if code == 'total' %} required{% else %} placeholder="Optional"{% endif %}></label>
+        {% endfor %}
+      </div>
+      <label>Likely cause if totals differ<select name="cause">
+        <option value="unexplained">Unexplained difference</option>
+        {% for code, label in cause_labels.items() %}{% if code != 'unexplained' %}<option value="{{ code }}">{{ label }}</option>{% endif %}{% endfor %}
+      </select></label>
+      <button class="pf-button">Reconcile statement</button>
+    </form>
+  </details>
+</div>
 <section class="pf-section">
-  <div class="pf-section-header"><div><h2>Issuer reward activity</h2><p>{{ card.product.program.name }} · Variance is observed minus expected.</p></div></div>
-  {% if evidence %}
-  <div class="pf-scroll" tabindex="0" role="region" aria-label="Issuer reward activity">
-    <table class="pf-table">
-      <thead><tr><th scope="col">Activity</th><th scope="col">Amount</th><th scope="col">Expected</th><th scope="col">Observed</th><th scope="col">Variance</th><th scope="col">Evidence</th></tr></thead>
-      <tbody>
-      {% for row in evidence %}
-        {% set match = row.match %}
-        {% set issue = reviews.get('match:evidence:' ~ row.id) %}
-        <tr>
-          <th scope="row">
-            <a class="pf-link" href="{{ url_for('perkfolio.match', card_id=card.id, evidence_id=row.id) }}">{{ row.description }}</a>
-            <small>{{ row.activity_date }} · {{ evidence_kinds[row.kind] }}</small>
-          </th>
-          <td class="pf-number">{{ row.amount|perkfolio_number }}</td>
-          <td class="pf-number">{{ (match.transaction.calculation.total if match else none)|perkfolio_number }}</td>
-          <td class="pf-number">{{ row.points|perkfolio_number }}{% if row.multiplier is not none %}<small>{{ row.multiplier|perkfolio_rate }}× reported</small>{% endif %}</td>
-          <td class="pf-number">{{ (row.points - match.transaction.calculation.total if match else none)|perkfolio_number }}</td>
-          <td>
-            {% if row.withdrawn_at %}
-              <span class="pf-status pf-status--calculated_only">Withdrawn</span>
-            {% elif row.kind in ('transfer', 'adjustment') %}
-              <span class="pf-status pf-status--calculated_only">Account activity</span>
-            {% else %}
-              {{ status('needs_review' if issue or not match else 'transaction_confirmed', status_labels) }}
-              {% if match %}
-              <small>{{ match_labels[match.method] }} · {{ match.confidence }}</small>
-              <small>Transaction #{{ match.transaction_id }} · {{ match.date_difference }} days from transaction, {{ match.post_date_difference }} days from post</small>
-              {% endif %}
-              {% if issue %}<small>{{ cause_labels[issue.cause] }}</small>{% endif %}
-            {% endif %}
-          </td>
-        </tr>
-      {% endfor %}
-      </tbody>
-    </table>
-  </div>
-  {% else %}<p class="pf-empty">No issuer reward activity entered yet.</p>{% endif %}
-</section>
-<section class="pf-section">
-  <div class="pf-section-header"><div><h2>Statement cycles</h2><p>Cycle evidence confirms totals. Individual confirmations appear in issuer reward activity.</p></div></div>
+  <div class="pf-section-header"><div><h2>Statement cycles</h2><p>Cycle evidence confirms statement totals.</p></div></div>
   {% if cycles %}
   <div class="pf-cycle-list">
     {% for cycle in cycles %}

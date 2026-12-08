@@ -3,14 +3,17 @@ import csv
 from datetime import date
 from decimal import Decimal
 from hashlib import sha256
+from html import unescape
 from io import BytesIO
 import os
 from pathlib import Path
 import re
 import sys
 from types import ModuleType
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from itsdangerous import URLSafeTimedSerializer
 from sqlalchemy import event, inspect, text
 from sqlalchemy.dialects import mysql
 from sqlalchemy.schema import CreateTable
@@ -18,17 +21,20 @@ from sqlalchemy.schema import CreateTable
 from app import create_app, db
 from models import User
 from perkfolio.importers.chase import MAX_BYTES, parse_activity
+from perkfolio.importers.chase_rewards import parse_rewards_text
 from perkfolio.models import (
     CardProduct, CardTransaction, EarningRule, Household, HouseholdCard, HouseholdMember, ImportBatch, ObservedReward,
     ProductVersion, ReconciliationCycle, ReviewItem, RewardMatch, TABLES,
 )
 from perkfolio.services import reconciliation
-from perkfolio.validation import InputError, normalize_merchant
+from perkfolio.validation import MAX_EVIDENCE_ROWS, MAX_EVIDENCE_TEXT, InputError, normalize_merchant
 from scripts.migrate_perkfolio import downgrade, migrate
 
 FIXTURES = Path(__file__).with_name("fixtures") / "perkfolio"
 ACTIVITY = (FIXTURES / "chase_activity.csv").read_bytes()
 EVIDENCE = (FIXTURES / "issuer_evidence.csv").read_text()
+CHASE_REWARDS = (FIXTURES / "chase_rewards.txt").read_text()
+REWARD_TRANSACTIONS = (FIXTURES / "chase_rewards_transactions.csv").read_bytes()
 CHASE_HEADER = ACTIVITY.splitlines(keepends=True)[0].decode()
 
 
@@ -127,6 +133,21 @@ def submit_evidence(browser, token, card, evidence=EVIDENCE):
     assert response.status_code == 302, response.get_data(as_text=True)
 
 
+def preview_rewards(browser, token, card, rewards=CHASE_REWARDS):
+    return browser.post(f"/perkfolio/cards/{card}/reconcile/preview",
+                        data={"csrf_token": token, "rewards_text": rewards})
+
+
+def reward_preview_token(response):
+    assert response.status_code == 200, response.get_data(as_text=True)
+    return re.search(r'name="preview_token" value="([^"]+)"', response.get_data(as_text=True))[1]
+
+
+def confirm_rewards(browser, token, card, preview_token, *, follow_redirects=False):
+    return browser.post(f"/perkfolio/cards/{card}/reconcile", follow_redirects=follow_redirects,
+                        data=dict(csrf_token=token, action="confirm_rewards", preview_token=preview_token))
+
+
 def extra_activity(*rows):
     return (CHASE_HEADER + "\n".join(rows) + "\n").encode()
 
@@ -149,6 +170,287 @@ def test_chase_parser_types_amounts_and_merchant_punctuation():
     assert normalize_merchant("Lyft— * Park__112") == "LYFT PARK 112"
     assert all(Decimal(row["eligible_spend"]) == 0 for row in rows if row["kind"] == "payment")
     assert not any("memo" in key.lower() for key in rows[0])
+
+
+@pytest.mark.parametrize("rewards", [
+    CHASE_REWARDS,
+    "\r\n\r\n".join(f"  {line}\t " for line in CHASE_REWARDS.splitlines()),
+    CHASE_REWARDS.replace("Show more transaction details\n", ""),
+])
+def test_chase_rewards_exact_fixture(rewards):
+    rows = parse_rewards_text(rewards)
+    assert [row["activity_date"].isoformat() for row in rows] == [
+        "2026-11-27", "2026-11-23", "2026-11-21", "2026-11-19",
+        "2026-11-16", "2026-11-16", "2026-10-23", "2026-09-23",
+    ]
+    assert Counter(row["kind"] for row in rows) == {"purchase": 7, "transfer": 1}
+    assert rows[0] == {
+        "activity_date": date(2026, 11, 27), "description": "Combine points", "merchant": "COMBINE POINTS",
+        "kind": "transfer", "amount": None, "points": Decimal("-4852.00"), "multiplier": None,
+    }
+    comcast = [row for row in rows if row["merchant"] == "COMCAST XFINITY"]
+    assert [row["points"] for row in comcast] == [Decimal("330.00")] * 3
+    assert all(row["description"] == "COMCAST / XFINITY" and row["multiplier"] == Decimal("3") for row in comcast)
+    lyft = [row for row in rows if row["merchant"].startswith("LYFT ")]
+    assert [row["points"] for row in lyft] == [Decimal("399.60"), Decimal("897.50"), Decimal("845"), Decimal("419.25")]
+    assert all(row["multiplier"] == Decimal("5") for row in lyft)
+    assert sum(row["points"] for row in lyft) == Decimal("2561.35")
+    assert sum(row["points"] for row in rows if row["kind"] == "purchase") == Decimal("3551.35")
+    assert [(row["merchant"], row["amount"]) for row in rows[1:]] == [
+        (row["merchant"], abs(Decimal(row["original_amount"])))
+        for row in parse_activity(REWARD_TRANSACTIONS, "1234")[1]
+    ]
+
+
+def test_chase_rewards_formatted_amount_refund_and_adjustment():
+    rows = parse_rewards_text("""Example Shop
+September 5, 2026
+1.5× earn
+1,851.84 points
+$1,234.56
+Example Shop
+Sep 7, 2026
+−1,851.84 pts
+-$1,234.56
+Points adjustment
+Sep 8, 2026
+-12.50 pts
+""")
+    assert [row["kind"] for row in rows] == ["purchase", "refund", "adjustment"]
+    assert [row["amount"] for row in rows] == [Decimal("1234.56"), Decimal("1234.56"), None]
+    assert [row["points"] for row in rows] == [Decimal("1851.84"), Decimal("-1851.84"), Decimal("-12.50")]
+    assert [row["multiplier"] for row in rows] == [Decimal("1.5"), None, None]
+
+
+@pytest.mark.parametrize(("bad_block", "message"), [
+    ("Mystery Shop\nNov 18 2026\n1 pts\n$1.00", "Chase activity date"),
+    ("Mystery Shop\nNov 31, 2026\n1 pts\n$1.00", "valid date"),
+    ("Mystery Shop\nNov 18, 2026\n3x earn", "reported points"),
+    ("Mystery Shop\nNov 18, 2026\n1.234 pts\n$1.00", "too many decimal places"),
+    ("Mystery Shop\nNov 18, 2026\n1 pts\n$12,34", "valid dollar amount"),
+    ("Mystery Shop\nNov 18, 2026\n1 pts", "Include a dollar amount"),
+    ("Points adjustment\nNov 18, 2026\n1 pts\n$1.00", "empty for account activity"),
+    ("4111 1111 1111 1111\nNov 18, 2026\n1 pts\n$1.00", "full card number"),
+    ("2 pts", "merchant or activity description"),
+])
+def test_chase_rewards_reports_malformed_entry(bad_block, message):
+    with pytest.raises(InputError, match=rf"Chase rewards entry 2\. .*{message}"):
+        parse_rewards_text("Combine points\nNov 27, 2026\n-4,852 pts\n" + bad_block)
+
+
+def test_chase_rewards_limits():
+    with pytest.raises(InputError, match="characters"):
+        parse_rewards_text("a" * (MAX_EVIDENCE_TEXT + 1))
+    with pytest.raises(InputError, match=rf"up to {MAX_EVIDENCE_ROWS}"):
+        parse_rewards_text("Combine points\nNov 27, 2026\n-4,852 pts\n" * (MAX_EVIDENCE_ROWS + 1))
+
+
+def test_chase_rewards_preview_confirm_and_repeat(app, ledger):
+    browser, token, household, card = ledger
+    import_csv(browser, token, card, REWARD_TRANSACTIONS)
+    assert browser.get(f"/perkfolio?card={card}").status_code == 200
+    with browser.session_transaction() as session:
+        original_session = dict(session)
+    with app.app_context():
+        engine = db.engine
+    statements = []
+
+    def record_statement(_connection, _cursor, sql, _params, _context, _many):
+        statements.append(sql.lstrip().split(maxsplit=1)[0].upper())
+
+    event.listen(engine, "before_cursor_execute", record_statement)
+    try:
+        page = preview_rewards(browser, token, card)
+    finally:
+        event.remove(engine, "before_cursor_execute", record_statement)
+    pending = reward_preview_token(page)
+    assert statements and set(statements) == {"SELECT"}
+    assert page.headers["Cache-Control"] == "private, no-store"
+    assert b"8 entries" in page.data
+    assert page.data.count(b"Exact transaction date") == 6
+    assert page.data.count(b"Exact post date") == 1
+    assert b"Account transfer" in page.data and b"-4,852.00" in page.data
+    assert page.data.count("3× calculated".encode()) == 3
+    assert page.data.count("5× calculated".encode()) == 4
+    assert b"Expected-points difference" not in page.data
+    with browser.session_transaction() as session:
+        assert dict(session) == original_session
+    with app.app_context():
+        assert ObservedReward.query.count() == RewardMatch.query.count() == ReviewItem.query.count() == 0
+
+    result = confirm_rewards(browser, token, card, pending, follow_redirects=True)
+    assert result.status_code == 200
+    assert "Added 8 · 0 duplicate · 7 matched · 0 unmatched · 1 account activity" in result.get_data(as_text=True)
+    assert b"Reward matches" in result.data and b"No unresolved differences" in result.data
+    _assert_matched(app, card, parse_rewards_text(CHASE_REWARDS))
+    activity = browser.get(f"/perkfolio?household={household}&card={card}")
+    assert activity.data.count(b"<strong>3,551.35</strong>") == 2
+    assert b"<strong>0.00</strong>" in activity.data and b"4,852" not in activity.data
+    with app.app_context():
+        assert {row.source for row in ObservedReward.query} == {"chase_rewards_text"}
+
+    repeated = preview_rewards(browser, token, card)
+    assert repeated.data.count(b"Duplicate already imported") == 8
+    result = confirm_rewards(browser, token, card, reward_preview_token(repeated), follow_redirects=True)
+    assert "Added 0 · 8 duplicate · 0 matched · 0 unmatched · 0 account activity" in result.get_data(as_text=True)
+    with app.app_context():
+        assert ObservedReward.query.count() == 8
+        assert RewardMatch.query.count() == 7
+
+
+def test_chase_rewards_match_rank_ambiguity_missing_and_variance(app, ledger):
+    browser, token, _, card = ledger
+    tied = "1234,11/17/2026,11/18/2026,Tied shop,General,Sale,-8.00,"
+    import_csv(browser, token, card, extra_activity(
+        tied, tied,
+        "1234,11/18/2026,11/19/2026,Ranked shop,General,Sale,-12.00,",
+        "1234,11/17/2026,11/18/2026,RANKED SHOP,General,Sale,-12.00,",
+        "1234,11/18/2026,11/19/2026,Ranked shop,General,Return,12.00,",
+        "1234,11/15/2026,11/16/2026,Nearby shop,General,Sale,-10.00,",
+        "1234,11/14/2026,11/15/2026,Nearby shop,General,Sale,-10.00,",
+        "1234,11/14/2026,11/15/2026,Too far,General,Sale,-14.20,",
+    ))
+    rewards = """Tied shop
+Nov 17, 2026
+8 pts
+$8.00
+Too far
+Nov 18, 2026
+14.20 pts
+$14.20
+Ranked shop
+Nov 18, 2026
+10x earn
+120 pts
+$12.00
+Ranked shop
+Nov 18, 2026
+-12 pts
+$12.00
+Nearby shop
+Nov 17, 2026
+10.01 pts
+$10.00
+"""
+    page = preview_rewards(browser, token, card, rewards)
+    pending = reward_preview_token(page)
+    assert b"Ambiguous match" in page.data and b"No transaction found" in page.data
+    assert page.data.count(b"Exact transaction date") == 2
+    assert b"Nearby date match" in page.data
+    assert page.data.count(b"Expected-points difference") == 1
+    result = confirm_rewards(browser, token, card, pending, follow_redirects=True)
+    assert "Added 5 · 0 duplicate · 3 matched · 2 unmatched · 0 account activity" in result.get_data(as_text=True)
+    assert b"Needs review" in result.data
+    with app.app_context():
+        matches = {match.evidence.kind + match.evidence.merchant: match for match in RewardMatch.query}
+        exact = matches["purchaseRANKED SHOP"]
+        assert exact.method == "transaction_date"
+        assert exact.transaction.transaction_date == date(2026, 11, 18)
+        assert exact.transaction.calculation.total == Decimal("12.00")
+        assert exact.evidence.points == Decimal("120.00")
+        assert matches["refundRANKED SHOP"].transaction.kind == "refund"
+        assert matches["purchaseNEARBY SHOP"].transaction.post_date == date(2026, 11, 16)
+        assert {item.cause for item in reconciliation.active_reviews(card).values()} == {
+            "ambiguous_match", "missing_transaction", "unexplained",
+        }
+
+
+def test_chase_rewards_competing_claims_and_fresh_confirmation(app, ledger):
+    browser, token, _, card = ledger
+    rewards = "Example Shop\nNov 18, 2026\n10 pts\n$10.00\n"
+    initial = preview_rewards(browser, token, card, rewards)
+    assert b"No transaction found" in initial.data
+    import_csv(browser, token, card, extra_activity("1234,11/18/2026,11/19/2026,Example Shop,General,Sale,-10.00,"))
+    competing = preview_rewards(browser, token, card, rewards * 2)
+    assert competing.data.count(b"Ambiguous match") == 2
+    result = confirm_rewards(browser, token, card, reward_preview_token(initial), follow_redirects=True)
+    assert "Added 1 · 0 duplicate · 1 matched · 0 unmatched · 0 account activity" in result.get_data(as_text=True)
+    result = confirm_rewards(browser, token, card, reward_preview_token(competing), follow_redirects=True)
+    assert "Added 1 · 1 duplicate · 0 matched · 1 unmatched · 0 account activity" in result.get_data(as_text=True)
+    with app.app_context():
+        assert ObservedReward.query.count() == 2
+        assert RewardMatch.query.count() == 0
+        assert {item.cause for item in reconciliation.active_reviews(card).values()} == {"ambiguous_match"}
+
+
+def test_chase_rewards_authorization_csrf_and_confirmation_validation(app, ledger):
+    browser, token, household, card = ledger
+    pending = reward_preview_token(preview_rewards(browser, token, card))
+    other, other_token = login(app, user=2)
+    assert preview_rewards(other, other_token, card).status_code == 404
+    assert confirm_rewards(other, other_token, card, pending).status_code == 404
+    assert preview_rewards(browser, "", card).status_code == 403
+    assert confirm_rewards(browser, "", card, pending).status_code == 403
+    assert confirm_rewards(browser, token, card, pending + "x").status_code == 400
+    malformed = preview_rewards(browser, token, card, "Example Shop\nNov 18, 2026")
+    assert malformed.status_code == 400 and b"Chase rewards entry 1" in malformed.data
+    assert browser.post(f"/perkfolio/households/{household}", data={
+        "csrf_token": token, "action": "user", "username": "household-partner",
+    }).status_code == 302
+    partner, partner_token = login(app, user=3)
+    assert preview_rewards(partner, partner_token, card).status_code == 200
+    assert confirm_rewards(partner, partner_token, card, pending).status_code == 400
+    signer = URLSafeTimedSerializer(app.secret_key, salt=f"perkfolio.chase-rewards:1:{card}")
+    invalid = signer.dumps([["2026-11-18", "Example Shop", "purchase", "10.00", "NaN", ""]])
+    assert b"Enter a valid decimal for observed points" in confirm_rewards(browser, token, card, invalid).data
+    with app.app_context():
+        assert ObservedReward.query.count() == RewardMatch.query.count() == 0
+
+
+def test_activity_type_filters_keep_eligible_reward_totals(app, ledger):
+    browser, token, household, card = ledger
+    import_csv(browser, token, card)
+    submit_evidence(browser, token, card)
+    submit_evidence(browser, token, card, "2026-07-10,Test return,refund,3.05,-3.05,1")
+    url = f"/perkfolio?household={household}&card={card}"
+    default = browser.get(url).get_data(as_text=True)
+    assert '<option value="rewards" selected>' in default
+    assert "Sample ACH payment" not in default and "Test membership fee" not in default
+    metrics = re.search(r'<section class="pf-metrics".*?</section>', default, re.DOTALL)[0]
+    with app.app_context():
+        expected = sum(row.calculation.total for row in CardTransaction.query if row.kind in {"purchase", "refund"})
+    assert f"<strong>{expected:,.2f}</strong>" in metrics
+    assert "<strong>716.70</strong>" in metrics
+    assert "<strong>0.00</strong>" in metrics
+    counts = Counter(Purchase=20, Refund=3, Payment=9, Fee=1)
+    for param, kinds in {
+        "rewards": {"Purchase", "Refund"}, "purchase": {"Purchase"}, "refund": {"Refund"},
+        "payment": {"Payment"}, "fee": {"Fee"}, "all": set(counts),
+    }.items():
+        response = browser.get(f"{url}&kind={param}")
+        markup = response.get_data(as_text=True)
+        assert response.status_code == 200 and f'<option value="{param}" selected>' in markup
+        actual = re.findall(r"<summary><span>[^<]*</span><small>[^<]* · ([^<]*)</small>", markup)
+        assert Counter(actual) == {kind: counts[kind] for kind in kinds}
+        assert metrics in markup
+        if param in {"payment", "fee"}:
+            assert "Effective multiplier" not in markup
+            assert "Recalculate using current rules" not in markup
+            assert '<td class="pf-number">0.00</td>' not in markup
+    assert browser.get(f"{url}&kind=other").status_code == 400
+
+
+def test_activity_pagination_retains_both_filters(ledger):
+    browser, token, household, card = ledger
+    purchases = [
+        f"1234,11/18/2026,11/19/2026,Sample merchant {number},General,Sale,-10.00,"
+        for number in range(45)
+    ]
+    import_csv(browser, token, card, extra_activity(
+        *purchases, "1234,11/18/2026,11/19/2026,Fee sample,,Fee,-5.00,",
+    ))
+    filters = {"household": [str(household)], "card": [str(card)], "kind": ["purchase"], "status": ["calculated_only"]}
+    first = browser.get(f"/perkfolio?household={household}&card={card}&kind=purchase&status=calculated_only")
+    next_url = unescape(re.search(r'href="([^"]+)">Next →</a>', first.get_data(as_text=True))[1])
+    assert parse_qs(urlsplit(next_url).query) == {**filters, "page": ["2"]}
+    second = browser.get(next_url).get_data(as_text=True)
+    assert "Page 2" in second and second.count("<summary><span>Sample merchant") == 5
+    assert '<option value="purchase" selected>' in second
+    assert '<option value="calculated_only" selected>' in second
+    previous = unescape(re.search(r'href="([^"]+)">← Previous</a>', second)[1])
+    assert parse_qs(urlsplit(previous).query) == {**filters, "page": ["1"]}
+    filter_form = re.search(r'<form[^>]+aria-label="Filter card activity">.*?</form>', second, re.DOTALL)[0]
+    assert 'name="page"' not in filter_form
 
 
 def test_secure_file_and_input_validation(app, ledger):
@@ -201,10 +503,10 @@ def test_full_fixture_import_and_evidence(app, ledger):
     page = browser.get(f"/perkfolio?household={household}&card={card}")
     assert b"719.75" in page.data
     assert b"Sample &lt;Retail&gt;" in page.data and b"Sample <Retail>" not in page.data
-    assert b"7 purchases confirmed" in page.data
+    assert b"7 confirmed" in page.data
     assert b"-1,700.00" not in page.data
     page = browser.get(f"/perkfolio/cards/{card}/reconcile")
-    assert b"Exact post date" in page.data and b"Date within two days" in page.data
+    assert b"Exact post date" in page.data and b"Nearby date match" in page.data
     assert b"Account activity" in page.data and b"-1,700.00" in page.data
     assert browser.get(preview_path).status_code == 302
     with app.app_context():

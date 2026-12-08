@@ -10,6 +10,13 @@ MONEY = Decimal("0.01")
 RATE = Decimal("0.0001")
 ACCOUNT_NUMBER = re.compile(r"(?<![0-9])(?:[0-9][ -]?){12,18}[0-9](?![0-9])")
 DECIMAL_INPUT = re.compile(r"[+-]?[0-9]{1,11}(?:\.[0-9]{1,4})?")
+MAX_EVIDENCE_TEXT = 32_000
+MAX_EVIDENCE_ROWS = 100
+EVIDENCE_KINDS = {
+    "purchase": "Purchase", "refund": "Refund reversal", "transfer": "Account transfer",
+    "adjustment": "Account adjustment",
+}
+REWARD_TRANSACTION_KINDS = frozenset({"purchase", "refund"})
 
 
 class InputError(ValueError):
@@ -50,6 +57,32 @@ def iso_date(value, label):
         return parsed
     except ValueError:
         raise InputError(f"Enter a valid date for {label}.") from None
+
+
+def validate_reward_evidence(activity_date, description, kind, amount, points, multiplier, *, require_amount=False):
+    activity_date = iso_date(activity_date, "activity date")
+    description = clean_text(description, "Description", 255)
+    merchant = normalize_merchant(description)
+    if not merchant or len(merchant) > 255:
+        raise InputError("Enter a recognizable description.")
+    if merchant == "COMBINE POINTS":
+        kind = "transfer"
+    if kind not in EVIDENCE_KINDS:
+        raise InputError("Choose purchase, refund, transfer or adjustment.")
+    amount = abs(decimal_input(amount, "purchase amount")) if amount else None
+    points = decimal_input(points, "observed points")
+    multiplier = decimal_input(multiplier, "reported multiplier", RATE) if multiplier else None
+    if kind in REWARD_TRANSACTION_KINDS:
+        if require_amount and amount is None:
+            raise InputError("Include a dollar amount for a purchase or refund.")
+        if (kind == "purchase" and points < 0) or (kind == "refund" and points > 0):
+            raise InputError("Purchase points must be positive and refund points negative, or zero.")
+    elif amount is not None or multiplier is not None:
+        raise InputError("Leave amount and multiplier empty for account activity.")
+    if multiplier is not None and not 0 <= multiplier <= 100:
+        raise InputError("The reported multiplier must be between 0 and 100.")
+    return dict(activity_date=activity_date, description=description, merchant=merchant, kind=kind,
+                amount=amount, points=points, multiplier=multiplier)
 
 
 def fingerprint(*values):
