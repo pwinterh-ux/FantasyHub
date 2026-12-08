@@ -61,7 +61,7 @@
 .pf .pf-toolbar .pf-link { align-self: end; margin: .65rem .25rem; }
 .pf form label { display: grid; gap: .35rem; font-weight: 650; min-width: 0; }
 .pf label small { font-weight: 450; }
-.pf input:not([type="checkbox"]), .pf select, .pf textarea {
+.pf input:not([type="checkbox"]):not([type="radio"]), .pf select, .pf textarea {
   display: block;
   box-sizing: border-box;
   width: 100%;
@@ -77,6 +77,7 @@
 }
 .pf textarea { resize: vertical; }
 .pf input[type="checkbox"] { width: 1.15rem; height: 1.15rem; accent-color: var(--pf-green); vertical-align: middle; }
+.pf input[type="radio"] { width: 1.15rem; height: 1.15rem; accent-color: var(--pf-green); }
 .pf input[type="file"] { font-size: .9rem; }
 .pf .pf-check { display: flex; align-items: center; gap: .5rem; }
 
@@ -103,6 +104,13 @@
 .pf .pf-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .85rem; align-items: start; }
 .pf .pf-form { display: grid; gap: .85rem; }
 .pf .pf-form > .pf-button { justify-self: start; }
+.pf .pf-match-options { min-width: 0; border: 1px solid var(--pf-border); border-radius: 8px; padding: .65rem; }
+.pf .pf-match-options legend { padding-inline: .35rem; font-weight: 700; overflow-wrap: anywhere; }
+.pf label.pf-match-option { display: flex; gap: .55rem; align-items: flex-start; padding: .55rem; cursor: pointer; }
+.pf .pf-match-option + .pf-match-option { border-top: 1px solid var(--pf-border); }
+.pf .pf-match-option input { flex: none; margin-top: .15rem; }
+.pf .pf-match-option span { min-width: 0; overflow-wrap: anywhere; }
+.pf .pf-match-option small { display: block; color: var(--pf-quiet); }
 .pf .pf-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; }
 .pf .pf-wide { grid-column: 1 / -1; }
 .pf .pf-advanced, .pf .pf-rule-versions details {

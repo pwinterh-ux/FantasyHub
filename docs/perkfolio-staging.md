@@ -59,18 +59,24 @@ Open **Import transactions** from the card list or the selected-card Activity ac
 | Card omitted with a noncanonical filename | Review the named product, last four, and owner, then check **I confirm this single-card Chase export belongs to this card** before confirming. |
 | Any export with a canonical filename for a different card | Upload is rejected. Select the correct card or choose another file. |
 
-Review the normalized rows and duplicate candidates, then select **Confirm import**. File hashes and normalized fingerprints are scoped to the card. A repeated confirmed file is idempotent, and overlapping exports in either format are flagged by their normalized rows. An upload error stays on the same card's import page with **Try another file**, **Return to card activity**, **Match rewards**, **Card rules**, and **Manage card**. A correctable confirmation error keeps the preview open. Uploaded bytes and Memo values are discarded. Phase 1.2.1 records new imports as `chase-activity-v2`.
+Review the normalized rows and duplicate candidates, then select **Confirm import**. File hashes and normalized fingerprints are scoped to the card. A repeated confirmed file is idempotent, and overlapping exports in either format are flagged by their normalized rows. An upload error stays on the same card's import page with **Try another file**, **Return to card activity**, **Match rewards**, **Card rules**, and **Manage card**. A correctable confirmation error keeps the preview open. Uploaded bytes and Memo values are discarded. New imports use `chase-activity-v3`. Re-upload any pending preview created under an older mapping. Confirmed imports retain their descriptions, calculations, and matches. This change requires no schema migration.
+
+Perkfolio masks 13-digit ticket numbers when the description pairs a recognized carrier with its ticket-stock prefix. United uses `016`, American (including American Air and American Airlines) uses `001`, and Southwest (including Chase's `SOUTHWES` abbreviation) uses `526`. The same ticket produces the same merchant across CSV imports, pasted Chase rewards, and structured reward evidence. For example, `AMERICAN AIR TICKET XXXXXXXXX0239` keeps the carrier and last four digits. Masking happens before sensitive-number validation, merchant normalization, and fingerprinting, so previews and new ledger entries contain only the masked reference. Possible full card or account numbers elsewhere in the description still cause validation to fail. Duplicate checks also compare masked ticket references against confirmed imports from the older mapping.
 
 ## Match issuer rewards
 
 1. First confirm the CSV for the same card.
 2. Open **Match rewards** on the same card. Copy the posted entries from Chase Rewards Activity, paste them into the form, and choose **Preview matches**. For Ultimate Rewards cards, use text with `pt`, `pts`, `point`, or `points`. For United Explorer, use `mile` or `miles`.
-3. Check the proposed transactions, the reported amount and rate, expected rewards and variance. **Import and match rewards** revalidates the unit against the selected card’s program and checks the current ledger again. Points on United Explorer and miles on Ultimate Rewards are rejected at preview and confirmation.
-4. Review the added, duplicate, matched, unmatched, and account activity counts. Open **Needs review** for unmatched activity, missing rules, ambiguous matches or differences. An entry can be matched manually or withdrawn with a reason. **Advanced** retains the structured-entry and statement-reconciliation workflows. Quantities in those forms use the selected card’s program unit.
+3. Review the exact, potential, missing, duplicate, and account-activity results. For each **Potential match**, choose a suggested transaction or **Leave unmatched for review**. The preview starts with every choice blank. A selected suggestion is recorded as a manual match with the confirming user and a reason. Review expected rewards and any separate reward-value variance before confirming.
+4. Select **Import and match rewards**. If the available transactions changed, review the refreshed preview and make your choices again. Open **Needs review** for unmatched activity, potential or ambiguous matches, missing rules, and reward differences. The manual review page uses the same scoring, including for evidence saved before the transaction CSV was imported. A row left unmatched remains eligible for reconciliation when later imports add an exact match. **Advanced** retains structured reward and statement entry in the card’s program unit.
 
-Rewards paste preview is read-only. Its signed confirmation expires after 15 minutes and is bound to the user and card. CSV confirmation also uses a signed preview bound to the user, card and batch. CSV previews expire after one hour. Confirmation checks the original filename result, destination card, any required acknowledgment, and current duplicate candidates. Mutations require a CSRF token and household membership, and card writes use a card-scoped lock. Private pages disable caching.
+Rewards paste preview is read-only. Its signed confirmation covers the evidence fields and the offered matches, expires after 15 minutes, and is bound to the user and card. Confirmation recalculates matches under the card lock and revalidates the card’s points or miles unit. CSV confirmation also uses a signed preview bound to the user, card and batch. CSV previews expire after one hour. Confirmation checks the original filename result, destination card, any required acknowledgment, and current duplicate candidates. Mutations require a CSRF token and household membership, and private pages disable caching.
 
-Matching uses the same card, normalized merchant, purchase/refund type, and absolute amount. Exact transaction date ranks first, then exact post date, then the nearest date within two calendar days. Competing or equally ranked matches go to review. Statement reconciliation compares totals and any supplied buckets by posted-date cycle, using the configured tolerance in the card’s program unit.
+Perkfolio links rewards automatically only when exactly one unmatched transaction on the same card has the same purchase or refund type, absolute amount, and canonical merchant, and its transaction or post date equals the evidence date. Canonical comparison applies the same airline mask and merchant normalization to both descriptions. Multiple exact candidates or competing evidence for one transaction require confirmation. **Approximate matches are never linked automatically.**
+
+Potential matches use the nearer of the transaction and post dates, up to seven calendar days away. The amount can differ by up to the greater of $1 or 2% of the evidence amount, capped at $25. Description similarity and shared merchant tokens contribute up to 45 points, amount proximity up to 35, and date proximity up to 20. Exact amounts receive the full amount score. A suggestion requires at least 72% string similarity or 50% token overlap and a score of at least 55. Perkfolio shows the three highest-scoring candidates and breaks score ties by transaction ID.
+
+Statement reconciliation compares totals and any supplied buckets by posted-date cycle, using the configured tolerance in the card’s program unit.
 
 ## Household Activity
 
@@ -80,10 +86,9 @@ When a single card is selected, **Import transactions**, **Match rewards**, **Ca
 
 ## Local verification
 
-Run both commands in an environment with the project requirements and pytest installed.
+Run the full suite in an environment with the project requirements and pytest installed.
 
 ```bash
-python -m pytest tests/test_perkfolio.py -q
 python -m pytest -q
 ```
 
@@ -116,6 +121,31 @@ The synthetic fixtures are in `tests/fixtures/perkfolio`. Keep any private expor
 5. Apply filters that produce no rows for a single card. Verify the contextual action bar remains available.
 6. On a synthetic card with a confirmed import, attempt to change its last four without checking the confirmation box. Confirm the change, verify saved ledger results and past import metadata, and test old-versus-new suffix handling. Repeat an owner or balance edit and check the card's management entry.
 7. On a synthetic card with closing day 25, import activity covering two cycles. Save statement evidence for one cycle ending on the 25th, then edit the closing day to 19. Update the saved statement and create a statement for the other historical cycle ending on the 25th. Verify that a new cycle ending on the 19th is accepted, an unrelated date is rejected, and the imported transactions still show the 25th.
+
+### Airline ticket masking checks
+
+1. On a test Ink Preferred ending in 1234, upload `Chase1234_Activity.csv` with synthetic sales such as the following. Check that the preview and confirmed Activity show `UNITED TICKET XXXXXXXXX0240`, `AMERICAN AIR TICKET XXXXXXXXX0239`, and `SOUTHWEST TICKET XXXXXXXXX0002`. Search both pages for the full synthetic numbers and verify they are absent.
+
+   ```csv
+   Transaction Date,Post Date,Description,Category,Type,Amount
+   12/06/2026,12/07/2026,UNITED 0160000000240,Travel,Sale,-10.00
+   12/06/2026,12/07/2026,AMERICAN AIR0010000000239,Travel,Sale,-20.00
+   12/06/2026,12/07/2026,SOUTHWES 5260000000002,Travel,Sale,-30.00
+   ```
+
+2. Paste a rewards entry with the description `United 016 0000000240`, the date `Dec 6, 2026`, `3x earn`, `30 pts`, and `$10.00`, each on a separate line. Verify the same mask and an exact transaction-date match in the preview, then confirm. In **Advanced**, submit `2026-12-06,American Airlines 001 0000000239,purchase,20.00,60,3` and check the American mask and match in the saved evidence.
+3. Re-upload the original CSV and verify it is already imported. Change only the carrier spacing in the file and re-upload. Verify the rows are marked as duplicate candidates and are unselected.
+4. Replace the United description with `United 4111111111111111` and upload again. Verify that the upload is rejected with the full-card-number error and that the error omits the number.
+5. If an unexpired v2 preview was prepared on a test card before updating, try its saved confirmation page. Verify it asks for re-upload, then upload the file to open a new preview. Compare an existing confirmed batch and its ledger with the values recorded before the update.
+
+### Exact and potential reward matches
+
+Run the following checks on desktop and at 390 px using a fresh test card for each run.
+
+1. Import the airline fixture above. Add three purchases named `Riverside Coffee`, `Riverside Coffee Co`, and `Riverside Coffee` priced at $10.00, $10.00, and $10.25 respectively. Use December 5 for the first purchase and December 6 for the other two. Set both dates to the stated day for each purchase.
+2. Paste the December 6 United rewards entry from the airline check, a December 6 `Riverside Coffee` entry for 10 points and $10.00, and a December 8 `American Airlines 001 0000000239` entry for 60 points and $20.00. Verify the United row is **Exact match** with the mask, and the other rows are **Potential match**. Check that the three coffee choices show dates, amounts, expected rewards, differences, similarity and score in descending order.
+3. Submit with the candidate choices blank and verify the error stays on the preview. Choose a coffee transaction and **Leave unmatched for review** for the American ticket. Confirm and verify one automatic match, one manual match with a reason, and one open potential-match review.
+4. From **Needs review**, open the American evidence. Verify the masked suggestion and its score, then select it, enter a reason, and confirm. To test after-the-fact suggestions separately, enter unmatched evidence first and import a nearby same-merchant transaction afterward. Confirm the evidence receives a potential-match review and remains unlinked until a user chooses a transaction.
 8. At desktop and 390px, verify the card list, edit form, import recovery actions, and preview checkbox. Check that the CSV preview table scrolls within its panel.
 
 ## Staging release and rollback

@@ -3,7 +3,7 @@ import re
 from decimal import Decimal
 
 from ..validation import (
-    MAX_EVIDENCE_ROWS, MAX_EVIDENCE_TEXT, InputError, normalize_merchant, validate_reward_evidence,
+    MAX_EVIDENCE_ROWS, MAX_EVIDENCE_TEXT, InputError, clean_text, normalize_merchant, validate_reward_evidence,
 )
 
 _MONTHS = {name: number for number, name in enumerate(
@@ -65,6 +65,7 @@ def parse_rewards_text(text):
                 amount = (money["before"] or money["after"] or "") + money["number"].replace(",", "")
                 index += 1
 
+            description = clean_text(description, "Description", 255, airline_ticket=True)
             merchant = normalize_merchant(description)
             if merchant in _TRANSFERS:
                 kind = "transfer"

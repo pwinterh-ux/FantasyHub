@@ -3,7 +3,9 @@ import csv
 import io
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from datetime import timedelta
 from decimal import Decimal
+from difflib import SequenceMatcher
 
 from sqlalchemy.orm import joinedload, selectinload
 
@@ -13,17 +15,25 @@ from ..models import (
     RewardCalculation, RewardMatch, utcnow,
 )
 from ..validation import MAX_EVIDENCE_ROWS, MAX_EVIDENCE_TEXT, REWARD_TRANSACTION_KINDS
-from ..validation import InputError, fingerprint, validate_reward_evidence
+from ..validation import InputError, canonical_merchant, fingerprint, validate_reward_evidence
 from .imports import cycle_close
 
-DATE_TOLERANCE = 2
+POTENTIAL_DATE_WINDOW = 7
+POTENTIAL_MIN_AMOUNT_TOLERANCE = Decimal("1.00")
+POTENTIAL_AMOUNT_RATE = Decimal("0.02")
+POTENTIAL_MAX_AMOUNT_TOLERANCE = Decimal("25.00")
+POTENTIAL_MIN_SIMILARITY = 0.72
+POTENTIAL_MIN_TOKEN_OVERLAP = 0.50
+POTENTIAL_MIN_SCORE = 55
+POTENTIAL_MAX_CANDIDATES = 3
 ZERO = Decimal("0.00")
 BUCKETS = {"total": "Total", "base": "Base earnings", "category": "Category bonuses", "other": "Other bonuses"}
 REVIEW_CAUSES = {
     "category_mismatch": "Category mismatch", "missing_transaction": "Missing transaction",
     "refund_reversal": "Refund or reversal", "spending_cap": "Spending cap",
     "statement_boundary": "Statement boundary", "bonus": "Bonus", "rounding": "Rounding",
-    "ambiguous_match": "Ambiguous match", "unexplained": "Unexplained difference",
+    "ambiguous_match": "Ambiguous exact match", "potential_match": "Potential transaction requires confirmation",
+    "unexplained": "Unexplained difference",
     "missing_rule": "No applicable earning rule",
 }
 STATUS_LABELS = {
@@ -87,26 +97,13 @@ def add_evidence(card, actor_id, rows, *, source="manual_issuer_evidence"):
     return added
 
 
-def _rank(evidence, transaction):
-    difference = (evidence.activity_date - transaction.transaction_date).days
-    post_difference = (evidence.activity_date - transaction.post_date).days
-    if difference == 0:
-        return 0, "transaction_date"
-    if post_difference == 0:
-        return 1, "post_date"
-    distance = min(abs(difference), abs(post_difference))
-    if distance <= DATE_TOLERANCE:
-        return 1 + distance, "date_tolerance"
-    return None
-
-
 def _match_details(evidence, transaction, method, actor_id=None, reason=None):
     return RewardMatch(
         transaction=transaction, evidence=evidence, method=method,
         confidence="manual" if actor_id is not None else "high" if method == "transaction_date" else "medium",
         date_difference=(evidence.activity_date - transaction.transaction_date).days,
         post_date_difference=(evidence.activity_date - transaction.post_date).days,
-        merchant_equal=evidence.merchant == transaction.merchant,
+        merchant_equal=canonical_merchant(evidence.description) == canonical_merchant(transaction.description),
         amount_difference=(evidence.amount - abs(transaction.original_amount)) if evidence.amount is not None else None,
         confirmed_by=actor_id, override_reason=reason,
     )
@@ -176,11 +173,22 @@ def _transactions(card_id):
 
 
 @dataclass(frozen=True)
+class MatchCandidate:
+    transaction: CardTransaction
+    score: int
+    similarity: int
+    date_difference: int
+    post_date_difference: int
+    amount_difference: Decimal
+    exact_method: str | None
+
+
+@dataclass(frozen=True)
 class MatchDecision:
     transaction: CardTransaction | None = None
     method: str | None = None
     issue: tuple[str, str] | None = None
-    alternatives: tuple[CardTransaction, ...] = ()
+    alternatives: tuple[MatchCandidate, ...] = ()
 
 
 _MISSING_RULE = ("missing_rule", "No effective base rule covers this transaction.")
@@ -195,94 +203,123 @@ def _comparison_issue(evidence, transaction, tolerance):
     return None
 
 
-def _plan_matches(observed, transactions, tolerance):
-    candidates = defaultdict(list)
+def _candidate_index(transactions):
+    by_date = defaultdict(set)
     for transaction in transactions:
-        if transaction.kind in REWARD_TRANSACTION_KINDS:
-            candidates[(transaction.kind, transaction.merchant, abs(transaction.original_amount))].append(transaction)
+        if transaction.match is None and transaction.kind in REWARD_TRANSACTION_KINDS:
+            for day in (transaction.transaction_date, transaction.post_date):
+                by_date[(transaction.card_id, transaction.kind, day)].add(transaction)
+    return by_date
 
-    proposals = {}
-    claims = Counter()
+
+def _rank_candidates(evidence, by_date):
+    if evidence.amount is None:
+        return []
+    nearby = set()
+    for offset in range(-POTENTIAL_DATE_WINDOW, POTENTIAL_DATE_WINDOW + 1):
+        day = evidence.activity_date + timedelta(days=offset)
+        nearby.update(by_date.get((evidence.card_id, evidence.kind, day), ()))
+
+    merchant = canonical_merchant(evidence.description)
+    tokens = set(merchant.split())
+    amount_tolerance = min(POTENTIAL_MAX_AMOUNT_TOLERANCE,
+                           max(POTENTIAL_MIN_AMOUNT_TOLERANCE, evidence.amount * POTENTIAL_AMOUNT_RATE))
+    candidates = []
+    for transaction in nearby:
+        amount_difference = abs(evidence.amount - abs(transaction.original_amount))
+        if amount_difference > amount_tolerance:
+            continue
+
+        other_merchant = canonical_merchant(transaction.description)
+        date_difference = (evidence.activity_date - transaction.transaction_date).days
+        post_difference = (evidence.activity_date - transaction.post_date).days
+        days = min(abs(date_difference), abs(post_difference))
+        if merchant == other_merchant and amount_difference == 0 and days == 0:
+            method = "transaction_date" if date_difference == 0 else "post_date"
+            candidates.append(MatchCandidate(transaction, 100, 100, date_difference, post_difference,
+                                             amount_difference, method))
+            continue
+
+        other_tokens = set(other_merchant.split())
+        overlap = len(tokens & other_tokens) / len(tokens | other_tokens) if tokens or other_tokens else 0
+        similarity = SequenceMatcher(None, merchant, other_merchant, autojunk=False).ratio()
+        if similarity < POTENTIAL_MIN_SIMILARITY and overlap < POTENTIAL_MIN_TOKEN_OVERLAP:
+            continue
+
+        amount_score = 1.0 if amount_difference == 0 else 0.8 - 0.65 * float(amount_difference / amount_tolerance)
+        date_score = 1 - days / (POTENTIAL_DATE_WINDOW + 1)
+        score = round(30 * similarity + 15 * overlap + 35 * amount_score + 20 * date_score)
+        if score >= POTENTIAL_MIN_SCORE:
+            candidates.append(MatchCandidate(transaction, score, round(100 * similarity), date_difference,
+                                             post_difference, amount_difference, None))
+    return sorted(candidates, key=lambda candidate: (-candidate.score, candidate.transaction.id))
+
+
+def manual_candidates(evidence):
+    return _rank_candidates(evidence, _candidate_index(_transactions(evidence.card_id)))[:POTENTIAL_MAX_CANDIDATES]
+
+
+def _plan_matches(observed, transactions, tolerance, defer_ids=()):
+    by_date = _candidate_index(transactions)
     pending = [evidence for evidence in observed
                if evidence.kind in REWARD_TRANSACTION_KINDS and evidence.withdrawn_at is None]
-    for evidence in pending:
-        if (evidence.match and evidence.match.method == "manual") or evidence.requires_manual_match:
-            continue
-        best_rank, best = None, []
-        for transaction in candidates[(evidence.kind, evidence.merchant, evidence.amount)]:
-            if transaction.match and transaction.match.method == "manual":
-                continue
-            ranked = _rank(evidence, transaction)
-            if ranked is None:
-                continue
-            rank, method = ranked
-            if best_rank is None or rank < best_rank:
-                best_rank, best = rank, []
-            if rank == best_rank:
-                best.append((transaction, method))
-        proposals[evidence] = best
-        claims.update(txn.id for txn, _ in best)
+    ranked = {evidence: _rank_candidates(evidence, by_date) for evidence in pending if evidence.match is None}
+    exact = {evidence: [candidate for candidate in candidates if candidate.exact_method]
+             for evidence, candidates in ranked.items()}
+    claims = Counter(candidate.transaction.id for evidence, candidates in exact.items()
+                     if not evidence.requires_manual_match for candidate in candidates)
+    automatic = {evidence: candidates[0] for evidence, candidates in exact.items()
+                 if len(candidates) == 1 and claims[candidates[0].transaction.id] == 1
+                 and not evidence.requires_manual_match and evidence.id not in defer_ids}
+    reserved = {candidate.transaction.id for candidate in automatic.values()}
 
     decisions = {}
     for evidence in pending:
-        best = proposals.get(evidence, [])
-        if evidence.match and evidence.match.method == "manual":
-            transaction = evidence.match.transaction
-            decisions[evidence] = MatchDecision(
-                transaction, "manual", _comparison_issue(evidence, transaction, tolerance),
-            )
-        elif evidence.requires_manual_match:
-            decisions[evidence] = MatchDecision(
-                issue=("ambiguous_match", "Select the source transaction to confirm this evidence."),
-            )
-        elif not best:
-            decisions[evidence] = MatchDecision(
-                issue=("missing_transaction", "No eligible transaction matched merchant, amount and date."),
-            )
-        elif len(best) > 1 or claims[best[0][0].id] > 1:
-            decisions[evidence] = MatchDecision(
-                issue=("ambiguous_match", "More than one assignment fits the evidence. Confirm manually."),
-                alternatives=tuple(transaction for transaction, _ in best),
-            )
+        match = evidence.match
+        if match:
+            decisions[evidence] = MatchDecision(match.transaction, match.method,
+                                                _comparison_issue(evidence, match.transaction, tolerance))
+        elif candidate := automatic.get(evidence):
+            transaction = candidate.transaction
+            decisions[evidence] = MatchDecision(transaction, candidate.exact_method,
+                                                _comparison_issue(evidence, transaction, tolerance))
         else:
-            transaction, method = best[0]
-            decisions[evidence] = MatchDecision(transaction, method, _comparison_issue(evidence, transaction, tolerance))
+            alternatives = tuple(candidate for candidate in ranked[evidence]
+                                 if candidate.transaction.id not in reserved)[:POTENTIAL_MAX_CANDIDATES]
+            if not alternatives:
+                issue = ("missing_transaction", "No eligible transaction found for this evidence.")
+            elif len(exact[evidence]) > 1 or any(claims[candidate.transaction.id] > 1 for candidate in exact[evidence]):
+                issue = ("ambiguous_match", "More than one exact assignment fits. Confirm a transaction manually.")
+            else:
+                issue = ("potential_match", "Review the suggested transactions before confirming a match.")
+            decisions[evidence] = MatchDecision(issue=issue, alternatives=alternatives)
     return decisions
 
 
 def preview_evidence(card, rows, tolerance):
     observed = _observed_rewards(card.id)
     entries = _evidence_entries(observed, rows)
-    decisions = _plan_matches(observed + [entry for entry in entries if entry.id is None],
-                              _transactions(card.id), tolerance)
+    new = [entry for entry in entries if entry.id is None]
+    for entry in new:
+        entry.card_id = card.id
+    decisions = _plan_matches(observed + new, _transactions(card.id), tolerance)
     return [(row, entry.id is not None, decisions.get(entry) if entry.id is None else None)
             for row, entry in zip(rows, entries, strict=True)]
 
 
-def reconcile_matches(card, tolerance):
+def reconcile_matches(card, tolerance, *, defer_ids=()):
     transactions = _transactions(card.id)
-    decisions = _plan_matches(_observed_rewards(card.id), transactions, tolerance)
+    decisions = _plan_matches(_observed_rewards(card.id), transactions, tolerance, defer_ids)
     reviews = {f"match:rule:{transaction.id}": _MISSING_RULE for transaction in transactions
                if transaction.calculation.confidence == "needs_review"}
-    replacing = []
-    for evidence, decision in decisions.items():
-        match = evidence.match
-        if match and (match.transaction, match.method) != (decision.transaction, decision.method):
-            replacing.append((match.transaction, evidence))
-            db.session.delete(match)
-    if replacing:
-        db.session.flush()
-        for transaction, evidence in replacing:
-            db.session.expire(transaction, ["match"])
-            db.session.expire(evidence, ["match"])
-
     for evidence, decision in decisions.items():
         if decision.transaction and not evidence.match:
             db.session.add(_match_details(evidence, decision.transaction, decision.method))
         if decision.issue:
             reviews[f"match:evidence:{evidence.id}"] = decision.issue
-            for transaction in decision.alternatives:
-                reviews[f"match:txn:{transaction.id}"] = decision.issue
+            if not evidence.requires_manual_match:
+                for candidate in decision.alternatives:
+                    reviews[f"match:txn:{candidate.transaction.id}"] = decision.issue
             if decision.transaction and decision.issue != _MISSING_RULE:
                 reviews[f"match:txn:{decision.transaction.id}"] = decision.issue
     _save_reviews(card.id, reviews, "match:")

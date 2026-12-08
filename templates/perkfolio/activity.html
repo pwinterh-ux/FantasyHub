@@ -91,16 +91,16 @@
           <tr role="row">
             <th scope="row" role="rowheader">
               {% if entry.is_account %}
-              <a class="pf-link" href="{{ url_for('perkfolio.match', card_id=entry.card.id, evidence_id=row.id) }}">{{ row.description }}</a>
+              <a class="pf-link" href="{{ url_for('perkfolio.match', card_id=entry.card.id, evidence_id=row.id) }}">{{ row.description|perkfolio_mask_ticket }}</a>
               <small>{{ entry.date }} · {{ row.kind|capitalize }}</small>
               {% else %}
               {% set calc = row.calculation %}
               {% set match = row.match %}
               <details>
-                <summary><span>{{ row.description }}</span><small>{{ entry.date }} · {{ row.kind|capitalize }}</small></summary>
+                <summary><span>{{ row.description|perkfolio_mask_ticket }}</span><small>{{ entry.date }} · {{ row.kind|capitalize }}</small></summary>
                 <dl class="pf-ledger-detail">
                   <div><dt>Transaction ID</dt><dd>{{ row.id }}</dd></div>
-                  <div><dt>Normalized merchant</dt><dd>{{ row.merchant }}</dd></div>
+                  <div><dt>Normalized merchant</dt><dd>{{ row.merchant|perkfolio_mask_ticket }}</dd></div>
                   <div><dt>Posted / cycle close</dt><dd>{{ row.post_date }} / {{ row.cycle_close }}</dd></div>
                   <div><dt>Issuer category / type</dt><dd>{{ row.issuer_category or '—' }} / {{ row.source_type }}</dd></div>
                   {% if eligible %}
