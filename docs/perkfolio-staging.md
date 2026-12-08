@@ -117,9 +117,17 @@ The synthetic fixtures are in `tests/fixtures/perkfolio`. Keep any private expor
 
 ## Staging release and rollback
 
-After the approved Phase 1.2.1 revision is on the staging checkout, release and reload it through the existing staging process and run the checklist. A staging database already synchronized for Phase 1.2 needs only the application code update. Reupload any CSV in a pending preview created under the prior mapping.
+After the Phase 1.2.1 PR is approved and merged to `stage`, run these commands in the existing staging checkout.
 
-For rollback, revert the Phase 1.2.1 application changes through a staging PR and reload the approved revision. Both releases use the same schema. Keep the catalog and confirmed ledger data in place. Pending Phase 1.2.1 previews must be uploaded again under the restored version, which accepts the Card-column format. Reserve `--downgrade` for an unused, offline test database whose Perkfolio tables can be removed. It refuses to remove tables containing household or ledger data.
+```bash
+test "$(git branch --show-current)" = stage &&
+  git fetch origin stage &&
+  git merge --ff-only origin/stage
+```
+
+Reload the staging web app from the PythonAnywhere Web tab, open `/perkfolio`, and run the staging checklist. A database already synchronized for Phase 1.2 needs only the application code update. Reupload any CSV in a pending preview created under the prior mapping.
+
+For rollback, revert the Phase 1.2.1 application changes through a staging PR, fast-forward the staging checkout, and reload the staging web app. Both releases use the same schema. Keep the catalog and confirmed ledger data in place. Pending Phase 1.2.1 previews must be uploaded again under the restored version, which accepts the Card-column format. Reserve `--downgrade` for an unused, offline test database whose Perkfolio tables can be removed. It refuses to remove tables containing household or ledger data.
 
 ## Known limitations and assumptions
 
