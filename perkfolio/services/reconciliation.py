@@ -36,7 +36,7 @@ MATCH_LABELS = {
 }
 
 
-def parse_evidence(text):
+def parse_evidence(text, unit="points"):
     """Parse structured manual rows; the submitted text is never persisted."""
     if len(text) > MAX_EVIDENCE_TEXT:
         raise InputError(f"Enter up to {MAX_EVIDENCE_ROWS} evidence rows at a time.")
@@ -49,7 +49,7 @@ def parse_evidence(text):
             try:
                 if len(rows) >= MAX_EVIDENCE_ROWS or len(cells) != 6:
                     raise InputError(f"Use six columns per row and enter up to {MAX_EVIDENCE_ROWS} rows.")
-                rows.append(validate_reward_evidence(*(cell.strip() for cell in cells)))
+                rows.append(validate_reward_evidence(*(cell.strip() for cell in cells), unit=unit))
             except InputError as exc:
                 raise InputError(f"Evidence row {number}. {exc}") from None
     except csv.Error:
@@ -191,7 +191,7 @@ def _comparison_issue(evidence, transaction, tolerance):
         return _MISSING_RULE
     if abs(evidence.points - transaction.calculation.total) > tolerance:
         return ("refund_reversal" if evidence.kind == "refund" else "unexplained",
-                "Issuer points differ from the calculated points beyond tolerance.")
+                "Issuer rewards differ from calculated rewards beyond tolerance.")
     return None
 
 

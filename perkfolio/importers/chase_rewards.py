@@ -13,12 +13,16 @@ _MONTHS.update({name[:3]: number for name, number in _MONTHS.items()})
 _MONTHS["sept"] = 9
 _DATE = re.compile(r"([a-zA-Z]+)\s+([0-9]{1,2}),\s*([0-9]{4})")
 _NUMBER = r"(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?"
-_POINTS = re.compile(rf"([+-]?{_NUMBER})\s*(?:pts?|points?)", re.IGNORECASE)
+_REWARD = re.compile(rf"([+-]?{_NUMBER})\s*(pts?|points?|miles?)", re.IGNORECASE)
 _AMOUNT = re.compile(rf"(?:(?P<before>[+-])\$|\$(?P<after>[+-]?))\s*(?P<number>{_NUMBER})")
 _AMOUNT_START = re.compile(r"[+\-−]?\$")
 _MULTIPLIER = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*[x×]\s+earn", re.IGNORECASE)
-_PRESENTATION = {"posted activity", "show more transaction details"}
-_ADJUSTMENT = re.compile(r"^(?:(?:POINTS?|REWARDS?) ADJUSTMENT|ADJUSTMENT TO (?:POINTS|REWARDS?))(?: |$)")
+_PRESENTATION = {
+    "transaction details", "filter by", "all activity", "sort", "current & pending activity",
+    "posted activity", "show more transaction details",
+}
+_TRANSFERS = {"COMBINE POINTS", "POINTS TRANSFER", "MILES TRANSFER", "MILE TRANSFER", "REWARDS TRANSFER"}
+_ADJUSTMENT = re.compile(r"^(?:(?:POINTS?|MILES?|REWARDS?) ADJUSTMENT|ADJUSTMENT TO (?:POINTS?|MILES?|REWARDS?))(?: |$)")
 
 
 def parse_rewards_text(text):
@@ -34,7 +38,7 @@ def parse_rewards_text(text):
         try:
             description = lines[index]
             if (_DATE.fullmatch(description) or _AMOUNT_START.match(description)
-                    or _POINTS.fullmatch(description.replace("−", "-")) or _MULTIPLIER.fullmatch(description)):
+                    or _REWARD.fullmatch(description.replace("−", "-")) or _MULTIPLIER.fullmatch(description)):
                 raise InputError("Start the entry with a merchant or activity description.")
             index += 1
             activity_date = _DATE.fullmatch(lines[index]) if index < len(lines) else None
@@ -46,11 +50,12 @@ def parse_rewards_text(text):
             multiplier = earn[1] if earn else ""
             if earn:
                 index += 1
-            points_line = lines[index].replace("−", "-") if index < len(lines) else ""
-            points = _POINTS.fullmatch(points_line)
-            if not points:
-                raise InputError("Include the reported points in the form 330 pts or 399.60 pts.")
-            points = points[1].replace(",", "")
+            reward_line = lines[index].replace("−", "-") if index < len(lines) else ""
+            reward = _REWARD.fullmatch(reward_line)
+            if not reward:
+                raise InputError("Include the reported points or miles, such as 330 pts or 16.80 miles.")
+            points = reward[1].replace(",", "")
+            unit = "miles" if reward[2].lower().startswith("mile") else "points"
             index += 1
             amount = ""
             if index < len(lines) and _AMOUNT_START.match(lines[index]):
@@ -61,7 +66,7 @@ def parse_rewards_text(text):
                 index += 1
 
             merchant = normalize_merchant(description)
-            if merchant == "COMBINE POINTS":
+            if merchant in _TRANSFERS:
                 kind = "transfer"
             elif merchant == "ADJUSTMENT" or _ADJUSTMENT.match(merchant):
                 kind = "adjustment"
@@ -69,9 +74,10 @@ def parse_rewards_text(text):
                 kind = "refund"
             else:
                 kind = "purchase"
-            rows.append(validate_reward_evidence(
-                iso_day, description, kind, amount, points, multiplier, require_amount=True,
-            ))
+            row = validate_reward_evidence(
+                iso_day, description, kind, amount, points, multiplier, require_amount=True, unit=unit,
+            )
+            rows.append(dict(row, unit=unit))
         except InputError as error:
             raise InputError(f"Chase rewards entry {len(rows) + 1}. {error}") from None
     if not rows:

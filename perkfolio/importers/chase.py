@@ -48,7 +48,7 @@ def parse_activity(raw, last_four):
                 card = row["Card"].strip()
                 if not re.fullmatch(r"[0-9]{4}", card) or card != last_four:
                     raise InputError("The Card field must match the selected card’s last four digits.")
-                description = clean_text(row["Description"], "Description", 255, preserve=True)
+                description = clean_text(row["Description"], "Description", 255, preserve=True, airline_ticket=True)
                 merchant = normalize_merchant(description)
                 if not merchant or len(merchant) > 255:
                     raise InputError("Enter a recognizable merchant description.")

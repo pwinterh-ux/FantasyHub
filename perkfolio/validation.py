@@ -9,6 +9,8 @@ from decimal import Decimal
 MONEY = Decimal("0.01")
 RATE = Decimal("0.0001")
 ACCOUNT_NUMBER = re.compile(r"(?<![0-9])(?:[0-9][ -]?){12,18}[0-9](?![0-9])")
+# Airline descriptions can contain 13-digit ticket references with a matching carrier prefix.
+AIRLINE_TICKET = re.compile(r"(?:UNITED 016|SOUTHWEST? 526)[0-9]{10}", re.IGNORECASE)
 DECIMAL_INPUT = re.compile(r"[+-]?[0-9]{1,11}(?:\.[0-9]{1,4})?")
 MAX_EVIDENCE_TEXT = 32_000
 MAX_EVIDENCE_ROWS = 100
@@ -23,11 +25,13 @@ class InputError(ValueError):
     pass
 
 
-def clean_text(value, label, length, *, required=True, preserve=False):
+def clean_text(value, label, length, *, required=True, preserve=False, airline_ticket=False):
     value = value or ""
     if (required and not value.strip()) or len(value) > length or "\x00" in value:
         raise InputError(f"{label} must contain up to {length} characters.")
-    if ACCOUNT_NUMBER.search(unicodedata.normalize("NFKC", value)):
+    normalized = unicodedata.normalize("NFKC", value)
+    ticket_reference = airline_ticket and AIRLINE_TICKET.fullmatch(normalized.strip())
+    if ACCOUNT_NUMBER.search(normalized) and not ticket_reference:
         raise InputError(f"{label} appears to contain a full card number.")
     return value if preserve else value.strip()
 
@@ -59,9 +63,10 @@ def iso_date(value, label):
         raise InputError(f"Enter a valid date for {label}.") from None
 
 
-def validate_reward_evidence(activity_date, description, kind, amount, points, multiplier, *, require_amount=False):
+def validate_reward_evidence(activity_date, description, kind, amount, points, multiplier, *,
+                             require_amount=False, unit="points"):
     activity_date = iso_date(activity_date, "activity date")
-    description = clean_text(description, "Description", 255)
+    description = clean_text(description, "Description", 255, airline_ticket=True)
     merchant = normalize_merchant(description)
     if not merchant or len(merchant) > 255:
         raise InputError("Enter a recognizable description.")
@@ -70,13 +75,13 @@ def validate_reward_evidence(activity_date, description, kind, amount, points, m
     if kind not in EVIDENCE_KINDS:
         raise InputError("Choose purchase, refund, transfer or adjustment.")
     amount = abs(decimal_input(amount, "purchase amount")) if amount else None
-    points = decimal_input(points, "observed points")
+    points = decimal_input(points, f"observed {unit}")
     multiplier = decimal_input(multiplier, "reported multiplier", RATE) if multiplier else None
     if kind in REWARD_TRANSACTION_KINDS:
         if require_amount and amount is None:
             raise InputError("Include a dollar amount for a purchase or refund.")
         if (kind == "purchase" and points < 0) or (kind == "refund" and points > 0):
-            raise InputError("Purchase points must be positive and refund points negative, or zero.")
+            raise InputError(f"Purchase {unit} must be positive and refund {unit} negative, or zero.")
     elif amount is not None or multiplier is not None:
         raise InputError("Leave amount and multiplier empty for account activity.")
     if multiplier is not None and not 0 <= multiplier <= 100:

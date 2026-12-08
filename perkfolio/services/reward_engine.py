@@ -1,11 +1,10 @@
 """Apply product versions and persist a component snapshot at import."""
-from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 
 from sqlalchemy import or_
 
 from app import db
-from ..models import CardProduct, CardRuleOverride, EarningRule, ProductVersion, RewardCalculation, RewardComponent, RewardProgram
+from ..models import CardRuleOverride, ProductVersion, RewardCalculation, RewardComponent
 from ..validation import MONEY
 
 CATEGORIES = {
@@ -15,37 +14,28 @@ CATEGORIES = {
     "phone_internet_cable": "Phone, internet and cable", "shipping": "Shipping",
     "office_supplies": "Office supplies", "drugstores": "Drugstores", "rotating": "Rotating category",
     "issuer_portal": "Issuer portal", "general_merchandise": "General merchandise", "custom": "Custom category",
+    "vacation_homes": "Vacation homes", "united": "United purchases", "peloton": "Peloton",
 }
 COMMON_RATES = ("0", "1", "1.5", "2", "3", "4", "5", "6", "10")
 ISSUER_CATEGORIES = {
-    "travel": "travel", "food & drink": "dining", "groceries": "groceries",
-    "gas": "gas_ev", "merchandise & inventory": "general_merchandise",
+    "travel": "travel",
+    "dining": "dining", "food & drink": "dining", "restaurants": "dining", "dining/restaurants": "dining",
+    "hotels": "hotels", "hotel": "hotels",
+    "gas": "gas_ev", "gas stations and ev charging": "gas_ev", "gas stations & ev charging": "gas_ev",
+    "gas and ev charging": "gas_ev", "gas/ev charging": "gas_ev",
+    "streaming": "streaming", "top streaming services": "streaming",
+    "groceries": "groceries", "online groceries": "online_groceries",
+    "phone, internet and cable": "phone_internet_cable", "phone, internet, and cable": "phone_internet_cable",
+    "phone/internet/cable": "phone_internet_cable",
+    "shipping": "shipping", "chase travel": "issuer_portal", "issuer portal": "issuer_portal",
+    "vacation homes": "vacation_homes",
+    "general merchandise": "general_merchandise", "merchandise & inventory": "general_merchandise",
+}
+MERCHANT_CATEGORIES = {
+    "COMCAST": "phone_internet_cable", "XFINITY": "phone_internet_cable",
+    "LYFT": "travel", "UNITED": "united", "PELOTON": "peloton",
 }
 ZERO = Decimal("0")
-
-
-def seed_catalog():
-    if CardProduct.query.filter_by(code="chase-ink-business-preferred").first():
-        return
-    program = RewardProgram(code="chase-ur", name="Chase Ultimate Rewards", unit="points")
-    product = CardProduct(code="chase-ink-business-preferred", issuer="Chase",
-                          name="Chase Ink Business Preferred", program=program)
-    db.session.add(product)
-    db.session.flush()
-    version = ProductVersion(product_id=product.id, label="Ink Preferred v1", effective_from=date(2016, 11, 1))
-    db.session.add(version)
-    for code, label, component, category, prefix, rate, start, end in (
-        ("base", "Eligible purchases", "base", None, None, "1", None, None),
-        ("telecom", "Phone, internet and cable", "category", "phone_internet_cable", None, "2", None, None),
-        ("travel", "Travel", "category", "travel", None, "2", None, None),
-        ("shipping", "Shipping", "category", "shipping", None, "2", None, None),
-        ("lyft-promotion", "Lyft promotion", "other", "travel", "LYFT", "2", date(2026, 11, 16), date(2026, 11, 21)),
-    ):
-        db.session.add(EarningRule(
-            version=version, code=code, label=label, component=component, category=category,
-            merchant_prefix=prefix, multiplier=Decimal(rate), effective_from=start, effective_through=end,
-            source="Phase 1 issuer validation" if prefix else "Phase 1 catalog terms",
-        ))
 
 
 def _effective(model, on_date):
@@ -59,12 +49,15 @@ def _prefix(merchant, prefix):
     return merchant == prefix or merchant.startswith(prefix + " ")
 
 
-def _classify(transaction):
-    if _prefix(transaction.merchant, "COMCAST") or _prefix(transaction.merchant, "XFINITY"):
-        return "phone_internet_cable", "merchant_mapping"
-    if _prefix(transaction.merchant, "LYFT"):
-        return "travel", "merchant_mapping"
+def _classify(transaction, version):
+    # Preserve broad travel classification for products without a dedicated merchant rule.
+    categories = {rule.category for rule in version.rules} if version else set()
+    for prefix, category in MERCHANT_CATEGORIES.items():
+        if _prefix(transaction.merchant, prefix) and (category not in {"united", "peloton"} or category in categories):
+            return category, "merchant_mapping"
     category = ISSUER_CATEGORIES.get((transaction.issuer_category or "").casefold().strip())
+    if category in {"hotels", "vacation_homes", "issuer_portal"} and category not in categories and "travel" in categories:
+        category = "travel"
     return (category, "issuer_category") if category else ("all", "base_fallback")
 
 
@@ -74,7 +67,7 @@ def calculate(card, transaction):
         *_effective(ProductVersion, on_date)).order_by(ProductVersion.effective_from.desc()).first()
     if any(start and on_date < start for start in (card.product_started_on, card.reward_enrolled_on)):
         version = None
-    category, source = _classify(transaction)
+    category, source = _classify(transaction, version)
     eligible = transaction.kind in {"purchase", "refund"}
     override = None
     if eligible:
@@ -95,11 +88,15 @@ def calculate(card, transaction):
         return result
     basis = -transaction.original_amount
     for rule in version.rules:
-        if ((rule.effective_from and on_date < rule.effective_from)
-                or (rule.effective_through and on_date > rule.effective_through)
-                or (rule.category and rule.category != category)
+        if ((rule.category and rule.category != category)
                 or (rule.merchant_prefix and not _prefix(transaction.merchant, rule.merchant_prefix))
                 or (override and rule.component != "base")):
+            continue
+        if rule.effective_from and on_date < rule.effective_from:
+            if rule.merchant_prefix and rule.effective_through is None:
+                result.confidence = "needs_review"
+            continue
+        if rule.effective_through and on_date > rule.effective_through:
             continue
         _add_component(result, basis, rule.component, rule.label, rule.multiplier, rule.id)
     if override:

@@ -12,12 +12,13 @@
   {% if household %}
   <div class="pf-actions">
     <a class="pf-button pf-secondary" href="{{ url_for('perkfolio.settings', household_id=household.id) }}">Household</a>
+    {% if cards %}<a class="pf-button pf-secondary" href="{{ url_for('perkfolio.add_card', household_id=household.id) }}">Add a card</a>{% endif %}
     {% if card %}<a class="pf-button" href="{{ url_for('perkfolio.import_activity', card_id=card.id) }}">Import CSV</a>{% endif %}
   </div>
   {% endif %}
 </header>
 {% if card %}{{ card_nav(card, 'activity') }}{% endif %}
-{% if households %}
+{% if household %}
   {% if households|length > 1 %}
   <form class="pf-toolbar" method="get" aria-label="Select household">
     <label>Household<select name="household">
@@ -26,49 +27,77 @@
     <button class="pf-button pf-secondary">Switch household</button>
   </form>
   {% endif %}
-  {% if card %}
-  <form class="pf-toolbar pf-card-picker" method="get" aria-label="Select card">
+  {% if cards %}
+  <form class="pf-toolbar pf-activity-filters" method="get" aria-label="Filter household activity">
     <input type="hidden" name="household" value="{{ household.id }}">
-    <label>Household card<select name="card">
-      {% for item in cards %}<option value="{{ item.id }}"{% if item.id == card.id %} selected{% endif %}>{{ item.product.name }} · •••• {{ item.last_four }} · {{ item.owner.name }}</option>{% endfor %}
-    </select></label>
-    <button class="pf-button pf-secondary">View card</button>
-    <a class="pf-link" href="{{ url_for('perkfolio.add_card', household_id=household.id) }}">Add a card</a>
-  </form>
-  <section class="pf-metrics" aria-label="Rewards totals">
-    <article><p>Expected rewards</p><strong>{{ expected|perkfolio_number }}</strong><small>{{ rewards_count }} purchases and refunds · {{ card.product.program.unit }}</small></article>
-    <article><p>Issuer-reported rewards</p><strong>{{ observed|perkfolio_number }}</strong><small>{{ confirmed_count }} confirmed</small></article>
-    <article><p>Matched variance</p><strong>{{ variance|perkfolio_number }}</strong><small>Observed minus expected on matched purchases and refunds</small></article>
-    <article><p>Open review items</p><strong>{{ review_count }}</strong><a href="{{ url_for('perkfolio.reconcile', card_id=card.id) }}#review">Review evidence →</a></article>
-  </section>
-  <section class="pf-section">
-    <div class="pf-section-header">
-      <div><h2>Card activity</h2><p>{{ card.product.program.name }} · Expand a row for details.</p></div>
-      <form class="pf-toolbar pf-compact" method="get" aria-label="Filter card activity">
-        <input type="hidden" name="household" value="{{ household.id }}"><input type="hidden" name="card" value="{{ card.id }}">
-        <label>Transaction type<select name="kind">
-          {% for code, label in activity_kinds.items() %}<option value="{{ code }}"{% if code == kind_filter %} selected{% endif %}>{{ label }}</option>{% endfor %}
-        </select></label>
-        <label>Status<select name="status">
-          <option value="">All statuses</option>
-          {% for code, label in status_labels.items() %}<option value="{{ code }}"{% if code == status_filter %} selected{% endif %}>{{ label }} ({{ status_counts[code] }})</option>{% endfor %}
-        </select></label>
-        <button class="pf-button pf-secondary">Filter</button>
-      </form>
+    <div>
+      <label for="pf-filter-owner">Household member</label>
+      <select id="pf-filter-owner" name="owner">
+        <option value="">All household members</option>
+        {% for member in members %}<option value="{{ member.id }}"{% if filters.owner == member.id %} selected{% endif %}>{{ member.name }}</option>{% endfor %}
+      </select>
     </div>
-    {% if transactions %}
-    <div class="pf-scroll" tabindex="0" role="region" aria-label="Card activity">
-      <table class="pf-table pf-ledger">
-        <thead><tr><th scope="col">Merchant</th><th scope="col">Purchase / signed</th><th scope="col">Expected</th><th scope="col">Observed</th><th scope="col">Variance</th><th scope="col">Evidence</th></tr></thead>
-        <tbody>
-          {% for row in transactions %}
-          {% set calc = row.calculation %}
-          {% set match = row.match %}
+    <div>
+      <label for="pf-filter-card">Card</label>
+      <select id="pf-filter-card" name="card">
+        <option value="">All household cards</option>
+        {% for item in cards %}<option value="{{ item.id }}"{% if filters.card == item.id %} selected{% endif %}>{{ item.product.name }} · •••• {{ item.last_four }} · {{ item.owner.name }}</option>{% endfor %}
+      </select>
+    </div>
+    <div>
+      <label for="pf-filter-program">Reward program</label>
+      <select id="pf-filter-program" name="program">
+        <option value="">All reward programs</option>
+        {% for program in programs %}<option value="{{ program.code }}"{% if filters.program == program.code %} selected{% endif %}>{{ program.name }}</option>{% endfor %}
+      </select>
+    </div>
+    <div>
+      <label for="pf-filter-kind">Activity type</label>
+      <select id="pf-filter-kind" name="kind">
+        {% for code, label in activity_kinds.items() %}<option value="{{ code }}"{% if code == filters.kind %} selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select>
+    </div>
+    <div>
+      <label for="pf-filter-status">Status</label>
+      <select id="pf-filter-status" name="status">
+        <option value="">All statuses</option>
+        {% for code, label in activity_statuses.items() %}<option value="{{ code }}"{% if code == filters.status %} selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select>
+    </div>
+    <button class="pf-button pf-secondary">Filter</button>
+  </form>
+
+  {% for summary in summaries %}
+  <h2 class="pf-program-label" id="summary-{{ summary.program.code }}">{{ summary.program.name }}</h2>
+  <section class="pf-metrics" aria-labelledby="summary-{{ summary.program.code }}">
+    <article><p>Expected {{ summary.program.unit }}</p><strong>{{ summary.expected|perkfolio_number }}</strong><small>{{ summary.rewards_count }} purchases and refunds</small></article>
+    <article><p>Issuer-reported {{ summary.program.unit }}</p><strong>{{ summary.observed|perkfolio_number }}</strong><small>{{ summary.confirmed }} confirmed</small></article>
+    <article><p>Matched variance</p><strong>{{ summary.variance|perkfolio_number }}</strong><small>{{ summary.program.unit }} on matched purchases and refunds</small></article>
+    <article><p>Open review items</p><strong>{{ summary.review_count }}</strong>{% if card %}<a href="{{ url_for('perkfolio.reconcile', card_id=card.id, _anchor='review') }}">Review evidence →</a>{% endif %}</article>
+  </section>
+  {% endfor %}
+
+  <section class="pf-section">
+    <div class="pf-section-header"><h2>{% if card %}Card activity{% else %}Household activity{% endif %}</h2></div>
+    {% if rows %}
+    <div class="pf-scroll" tabindex="0" role="region" aria-label="Activity ledger">
+      <table class="pf-table pf-ledger" role="table">
+        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Merchant or activity</th><th scope="col" role="columnheader">Eligible / signed</th><th scope="col" role="columnheader">Expected</th><th scope="col" role="columnheader">Observed</th><th scope="col" role="columnheader">Variance</th><th scope="col" role="columnheader">Status</th></tr></thead>
+        <tbody role="rowgroup">
+          {% for entry in rows %}
+          {% set row = entry.record %}
+          {% set unit = entry.card.product.program.unit %}
           {% set eligible = row.kind in reward_transaction_kinds %}
-          <tr>
-            <th scope="row">
+          <tr role="row">
+            <th scope="row" role="rowheader">
+              {% if entry.is_account %}
+              <a class="pf-link" href="{{ url_for('perkfolio.match', card_id=entry.card.id, evidence_id=row.id) }}">{{ row.description }}</a>
+              <small>{{ entry.date }} · {{ row.kind|capitalize }}</small>
+              {% else %}
+              {% set calc = row.calculation %}
+              {% set match = row.match %}
               <details>
-                <summary><span>{{ row.description }}</span><small>{{ row.transaction_date }} · {{ row.kind|capitalize }}</small></summary>
+                <summary><span>{{ row.description }}</span><small>{{ entry.date }} · {{ row.kind|capitalize }}</small></summary>
                 <dl class="pf-ledger-detail">
                   <div><dt>Transaction ID</dt><dd>{{ row.id }}</dd></div>
                   <div><dt>Normalized merchant</dt><dd>{{ row.merchant }}</dd></div>
@@ -78,41 +107,51 @@
                   <div><dt>Applied category</dt><dd>{{ calc.category }} · {{ calc.classification_source|replace('_', ' ') }}</dd></div>
                   <div><dt>Rule version</dt><dd>{{ calc.version.label if calc.version else '—' }} · {{ calc.confidence|replace('_', ' ') }}</dd></div>
                   {% for component in calc.components %}
-                  <div><dt>{{ component.bucket|capitalize }} · {{ component.label }}</dt><dd>{{ component.multiplier|perkfolio_rate }}× · {{ component.points|perkfolio_number }} pts</dd></div>
+                  <div><dt>{{ component.bucket|capitalize }} · {{ component.label }}</dt><dd>{{ component.multiplier|perkfolio_rate }}× · {{ component.points|perkfolio_number }} {{ unit }}</dd></div>
                   {% endfor %}
                   <div><dt>Effective multiplier</dt><dd>{{ calc.multiplier|perkfolio_rate }}×</dd></div>
-                  {% if match %}<div><dt>Match</dt><dd>{{ match_labels[match.method] }} · {{ match.confidence }}</dd></div>{% endif %}
+                  {% if match %}<div><dt>Match</dt><dd><a class="pf-link" href="{{ url_for('perkfolio.match', card_id=entry.card.id, evidence_id=match.evidence_id) }}">{{ match_labels[match.method] }}</a> · {{ match.confidence }}</dd></div>{% endif %}
                   {% if calc.recalculated_by %}<div><dt>Calculation</dt><dd>Manually recalculated</dd></div>{% endif %}
                   {% endif %}
                   {% if row.pre_open_override %}<div><dt>Account date</dt><dd>Imported with pre-open date override</dd></div>{% endif %}
                 </dl>
                 {% if eligible %}
-                <form method="post" class="pf-recalculate" action="{{ url_for('perkfolio.recalculate_transaction', card_id=card.id, transaction_id=row.id) }}">
+                <form method="post" class="pf-recalculate" action="{{ url_for('perkfolio.recalculate_transaction', card_id=entry.card.id, transaction_id=row.id) }}">
                   {{ csrf(token) }}
                   <button class="pf-link" type="submit">Recalculate using current rules for this date</button>
                 </form>
                 {% endif %}
               </details>
+              {% endif %}
+              <small class="pf-row-card"><a class="pf-link" href="{{ url_for('perkfolio.index', household=household.id, card=entry.card.id) }}">{{ entry.card.product.name }} · •••• {{ entry.card.last_four }}</a> · {{ entry.card.owner.name }}</small>
             </th>
-            <td class="pf-number">{{ (row.eligible_spend if eligible else none)|perkfolio_number }}<small>{{ row.original_amount|perkfolio_number }}</small></td>
-            <td class="pf-number">{{ (calc.total if eligible else none)|perkfolio_number }}</td>
-            <td class="pf-number">{{ (match.evidence.points if eligible and match else none)|perkfolio_number }}</td>
-            <td class="pf-number">{{ (match.evidence.points - calc.total if eligible and match else none)|perkfolio_number }}</td>
-            <td>{% if eligible %}{{ status(statuses[row.id], status_labels) }}{% else %}—{% endif %}</td>
+            {% if entry.is_account %}
+            <td class="pf-number" role="cell" data-label="Eligible / signed">—</td>
+            <td class="pf-number" role="cell" data-label="Expected">—</td>
+            <td class="pf-number" role="cell" data-label="Observed">{{ row.points|perkfolio_number }} <small>{{ unit }}</small></td>
+            <td class="pf-number" role="cell" data-label="Variance">—</td>
+            {% else %}
+            <td class="pf-number" role="cell" data-label="Eligible / signed">{{ (row.eligible_spend if eligible else none)|perkfolio_number }}<small>{{ row.original_amount|perkfolio_number }}</small></td>
+            <td class="pf-number" role="cell" data-label="Expected">{{ (calc.total if eligible else none)|perkfolio_number }}{% if eligible %}<small>{{ unit }}</small>{% endif %}</td>
+            <td class="pf-number" role="cell" data-label="Observed">{{ (match.evidence.points if eligible and match else none)|perkfolio_number }}</td>
+            <td class="pf-number" role="cell" data-label="Variance">{{ (match.evidence.points - calc.total if eligible and match else none)|perkfolio_number }}</td>
+            {% endif %}
+            <td role="cell" data-label="Status">{% if eligible or entry.is_account %}{{ status(entry.status, activity_statuses) }}{% else %}—{% endif %}</td>
           </tr>
           {% endfor %}
         </tbody>
       </table>
     </div>
     {% if page > 1 or next_page %}
-    <nav class="pf-pagination" aria-label="Transaction pages">
-      {% if page > 1 %}<a class="pf-link" href="{{ url_for('perkfolio.index', household=household.id, card=card.id, kind=kind_filter, status=status_filter, page=page-1) }}">← Previous</a>{% endif %}
+    <nav class="pf-pagination" aria-label="Activity pages">
+      {% if page > 1 %}<a class="pf-link" href="{{ url_for('perkfolio.index', page=page-1, **filters) }}">← Previous</a>{% endif %}
       <span>Page {{ page }}</span>
-      {% if next_page %}<a class="pf-link" href="{{ url_for('perkfolio.index', household=household.id, card=card.id, kind=kind_filter, status=status_filter, page=page+1) }}">Next →</a>{% endif %}
+      {% if next_page %}<a class="pf-link" href="{{ url_for('perkfolio.index', page=page+1, **filters) }}">Next →</a>{% endif %}
     </nav>
     {% endif %}
-    {% else %}<p class="pf-empty">{% if has_activity %}No card activity matches these filters.{% else %}Import a Chase activity CSV to start the ledger.{% endif %}</p>{% endif %}
+    {% else %}<p class="pf-empty">No activity matches these filters.</p>{% endif %}
   </section>
+  {% if card %}
   <section class="pf-section">
     <div class="pf-section-header"><div><h2>Recent imports</h2><p>Confirmed imports for this card</p></div></div>
     {% if batches %}
@@ -123,6 +162,7 @@
     </ul>
     {% else %}<p class="pf-empty">No confirmed imports yet.</p>{% endif %}
   </section>
+  {% endif %}
   {% else %}
   <section class="pf-section pf-form-card">
     <h2>Add your first card</h2>
@@ -130,8 +170,7 @@
     <a class="pf-button" href="{{ url_for('perkfolio.add_card', household_id=household.id) }}">Add a card</a>
   </section>
   {% endif %}
-{% endif %}
-{% if not household %}
+{% else %}
 <section class="pf-section pf-form-card">
   <h2>Create a household</h2>
   <form method="post" action="{{ url_for('perkfolio.add_household') }}" class="pf-form">

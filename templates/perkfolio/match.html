@@ -5,7 +5,7 @@
 {{ page_header(card, 'Review reward evidence', 'reconcile') }}
 <section class="pf-section pf-form-card">
   <h2>{{ evidence.description }}</h2>
-  <p>{{ evidence.activity_date }} · {{ evidence.amount|perkfolio_number }} amount · {{ evidence.points|perkfolio_number }} observed points</p>
+  <p>{{ evidence.activity_date }} · {{ evidence.amount|perkfolio_number }} amount · {{ evidence.points|perkfolio_number }} observed {{ card.product.program.unit }}</p>
   {% if evidence.match %}
   {% set match = evidence.match %}
   <dl class="pf-ledger-detail">

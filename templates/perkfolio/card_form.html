@@ -10,7 +10,7 @@
 <form class="pf-section pf-form-card pf-form" method="post">
   {{ csrf(token) }}
   <div class="pf-fields">
-    <label>Card product<select name="product" required>
+    <label>Card product<select name="product" id="pf-product-select" required>
       {% for product in products %}<option value="{{ product.id }}">{{ product.name }}</option>{% endfor %}
     </select></label>
     <label>Card owner<select name="owner" required>
@@ -33,10 +33,24 @@
       <label class="pf-wide">Accepted welcome offer<input name="welcome_offer" maxlength="255" placeholder="Optional"></label>
     </div>
   </details>
-  <h2>Product earning rules</h2>
-  {{ rule_versions(versions) }}
+  {% for product in products %}
+  <section class="pf-product-info" data-product="{{ product.id }}">
+    <h2>{{ product.name }}</h2>
+    <dl class="pf-ledger-detail">
+      <div><dt>Issuer</dt><dd>{{ product.issuer }}</dd></div>
+      <div><dt>Reward program</dt><dd>{{ product.program.name }} · {{ product.program.unit }}</dd></div>
+      <div><dt>Transaction importer</dt><dd>{{ adapters[product.id].transaction_label }}</dd></div>
+      <div><dt>Rewards importer</dt><dd>{{ adapters[product.id].rewards_label }}</dd></div>
+    </dl>
+    {% if product.id in versions %}
+    <h3>Suggested earning rules</h3>
+    {{ rule_versions([versions[product.id]]) }}
+    {% endif %}
+  </section>
+  {% endfor %}
   <label class="pf-check"><input type="checkbox" name="accept_rules" value="yes" required> I confirm these catalog rules for this card.</label>
   <button class="pf-button">Add card</button>
 </form>
+<script defer src="{{ url_for('static', filename='js/perkfolio/card-form.js') }}"></script>
 {% else %}<p class="pf-empty">The card catalog is unavailable. Ask the staging operator to run the Perkfolio migration.</p>{% endif %}
 {% endblock %}

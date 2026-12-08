@@ -11,6 +11,7 @@
   {% if error %}<p class="pf-alert" role="alert">{{ error }}</p>{% endif %}
   <form method="post">
     {{ csrf(token) }}
+    <input type="hidden" name="preview_token" value="{{ preview_token }}">
     <input type="hidden" name="candidates" value="{{ candidate_signature }}">
     <div class="pf-scroll" tabindex="0" role="region" aria-label="Import preview rows">
       <table class="pf-table">

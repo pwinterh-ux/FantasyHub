@@ -115,6 +115,7 @@
 .pf .pf-rule-list { margin-top: .55rem; list-style: none; padding: 0; }
 .pf .pf-rule-list li { display: flex; justify-content: space-between; gap: .5rem; padding: .3rem 0; }
 .pf .pf-rule-list small { display: block; }
+.pf .pf-rule-list strong { flex-shrink: 0; white-space: nowrap; }
 .pf .pf-rule-versions { display: grid; gap: .5rem; }
 .pf .pf-form-card > h2:not(:first-child) { margin-top: .9rem; }
 
@@ -154,5 +155,30 @@
 @media (max-width: 440px) {
   .pf .pf-fields { grid-template-columns: minmax(0, 1fr); }
   .pf .pf-section-header, .pf .pf-section-footer, .pf .pf-form-card { padding-inline: .8rem; }
-  .pf .pf-card-picker label { flex-basis: 100%; }
+}
+
+.pf .pf-activity-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1.65fr) minmax(0, 1fr);
+}
+.pf .pf-activity-filters label { margin-bottom: .35rem; }
+.pf .pf-activity-filters .pf-button { justify-self: start; }
+.pf .pf-program-label { margin-top: 1.25rem; }
+.pf .pf-program-label + .pf-metrics { margin-top: .55rem; }
+.pf .pf-row-card { margin-top: .35rem; }
+.pf .pf-product-info h3 { font-size: .95rem; margin: .85rem 0 .4rem; }
+
+@media (max-width: 880px) {
+  .pf .pf-activity-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .pf .pf-activity-filters { grid-template-columns: minmax(0, 1fr); }
+  .pf .pf-ledger { display: block; min-width: 0; }
+  .pf .pf-ledger thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .pf .pf-ledger tbody { display: block; }
+  .pf .pf-ledger tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem .8rem; border-top: 1px solid var(--pf-border); padding: .8rem; }
+  .pf .pf-ledger :is(th, td) { border: 0; padding: 0; min-width: 0; }
+  .pf .pf-ledger th { grid-column: 1 / -1; max-width: none; }
+  .pf .pf-ledger td::before { content: attr(data-label); display: block; color: var(--pf-quiet); font-size: .75rem; }
+  .pf .pf-ledger td, .pf .pf-ledger .pf-status { white-space: normal; overflow-wrap: anywhere; }
 }
