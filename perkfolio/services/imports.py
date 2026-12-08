@@ -10,6 +10,8 @@ from ..validation import InputError, fingerprint
 from .reward_engine import calculate
 
 PREVIEW_LIFETIME = timedelta(hours=1)
+# Older releases return 410 for this state, so rollback cannot confirm a v2 preview.
+PREVIEW_STATE = "preview_v2"
 
 
 def cycle_close(post_date, closing_day):
@@ -50,16 +52,18 @@ def previous_import(card_id, file_hash):
 
 def expire_previews(card_id):
     ImportBatch.query.filter(
-        ImportBatch.card_id == card_id, ImportBatch.state == "preview",
+        ImportBatch.card_id == card_id, ImportBatch.state.in_(("preview", PREVIEW_STATE)),
         ImportBatch.created_at <= utcnow() - PREVIEW_LIFETIME,
     ).update({"preview": None, "state": "expired"}, synchronize_session=False)
 
 
-def create_preview(card, user_id, filename, file_hash, rows, mapping_version):
+def create_preview(card, user_id, filename, file_hash, rows, mapping_version, *, source_filename, verification):
     candidates = duplicate_candidates(card.id, rows)
     batch = ImportBatch(
         card_id=card.id, uploaded_by=user_id, filename=filename, file_hash=file_hash, mapping_version=mapping_version,
-        state="preview", row_count=len(rows), duplicate_count=len(candidates), preview=rows,
+        state=PREVIEW_STATE, row_count=len(rows), duplicate_count=len(candidates),
+        preview=dict(rows=rows, source_filename=source_filename, verification=verification,
+                     last_four=card.last_four, owner_id=card.owner_id),
     )
     db.session.add(batch)
     return batch
@@ -70,13 +74,13 @@ def candidate_signature(candidates):
 
 
 def confirm_import(card, batch, selected, allow_pre_open, seen_candidates):
-    if batch.state != "preview" or not batch.preview or batch.created_at <= utcnow() - PREVIEW_LIFETIME:
+    if batch.state != PREVIEW_STATE or not batch.preview or batch.created_at <= utcnow() - PREVIEW_LIFETIME:
         raise InputError("This preview expired or was discarded. Upload the file again.")
     if previous_import(card.id, batch.file_hash):
         batch.state, batch.preview = "duplicate", None
         return set()
 
-    rows = batch.preview
+    rows = batch.preview["rows"]
     candidates = duplicate_candidates(card.id, rows)
     if candidate_signature(candidates) != seen_candidates:
         raise InputError("Duplicate candidates changed. Review the updated preview before confirming.")

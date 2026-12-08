@@ -1,5 +1,6 @@
 """Authenticated Perkfolio pages and form actions."""
 from collections import Counter
+from contextlib import closing
 from datetime import date, timedelta
 from decimal import Decimal
 import re
@@ -9,7 +10,8 @@ from flask_login import current_user
 from itsdangerous import BadData, URLSafeTimedSerializer
 from sqlalchemy import exists, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import contains_eager, joinedload, selectinload
+from sqlalchemy.orm import aliased, contains_eager, joinedload, selectinload
+from werkzeug.exceptions import RequestEntityTooLarge
 from werkzeug.utils import secure_filename
 
 from app import db, login_manager
@@ -26,7 +28,7 @@ from .services import activity, imports, reconciliation
 from .services.reward_engine import CATEGORIES, COMMON_RATES, recalculate
 from .validation import (
     EVIDENCE_KINDS, MAX_EVIDENCE_ROWS, MAX_EVIDENCE_TEXT, RATE, REWARD_TRANSACTION_KINDS,
-    InputError, clean_text, decimal_input, iso_date, normalize_merchant, validate_reward_evidence,
+    InputError, clean_text, decimal_input, fingerprint, iso_date, normalize_merchant, validate_reward_evidence,
 )
 
 CSRF_KEY = "perkfolio_csrf"
@@ -41,11 +43,11 @@ def authorize():
         abort(404)
     if not current_user.is_authenticated:
         return login_manager.unauthorized()
+    g.perkfolio_actor = int(current_user.get_id())
     if request.method == "POST":
         limit = MAX_CSV_BYTES + 16 * 1024
         request.max_content_length = min(limit, request.max_content_length or limit)
         protect_write(CSRF_KEY)
-    g.perkfolio_actor = int(current_user.get_id())
 
 
 @perkfolio_bp.after_request
@@ -147,6 +149,30 @@ def _activity_id(name):
     return int(value) if value else None
 
 
+def _household_cards(household_id):
+    return HouseholdCard.query.filter_by(household_id=household_id).join(CardProduct).join(HouseholdMember).options(
+        contains_eager(HouseholdCard.owner), contains_eager(HouseholdCard.product).joinedload(CardProduct.program),
+    ).order_by(CardProduct.issuer, CardProduct.name, HouseholdMember.name, HouseholdCard.last_four, HouseholdCard.id)
+
+
+@perkfolio_bp.get("/cards")
+def cards():
+    households = _households().order_by(Household.name, Household.id).all()
+    household_id = _activity_id("household")
+    household = _household(household_id) if household_id is not None else next(iter(households), None)
+    entries = []
+    if household:
+        recent = aliased(ImportBatch)
+        latest_id = select(recent.id).where(
+            recent.card_id == HouseholdCard.id, recent.state == "confirmed",
+        ).order_by(recent.confirmed_at.desc(), recent.id.desc()).limit(1).correlate(HouseholdCard).scalar_subquery()
+        entries = _household_cards(household.id).options(joinedload(HouseholdCard.reward_account)).outerjoin(
+            ImportBatch, ImportBatch.id == latest_id,
+        ).add_entity(ImportBatch).all()
+    return render_template("perkfolio/cards.html", household=household, households=households, entries=entries,
+                           importers={card.id: adapters_for(card.product) for card, _ in entries})
+
+
 @perkfolio_bp.get("", strict_slashes=False)
 def index():
     households = _households().order_by(Household.name, Household.id).all()
@@ -157,9 +183,7 @@ def index():
     if household is None:
         return render_template("perkfolio/activity.html", households=households, household=None)
 
-    cards = HouseholdCard.query.filter_by(household_id=household.id).join(CardProduct).join(HouseholdMember).options(
-        contains_eager(HouseholdCard.owner), contains_eager(HouseholdCard.product).joinedload(CardProduct.program),
-    ).order_by(CardProduct.issuer, CardProduct.name, HouseholdMember.name, HouseholdCard.last_four, HouseholdCard.id).all()
+    cards = _household_cards(household.id).all()
     members = HouseholdMember.query.filter_by(household_id=household.id).order_by(HouseholdMember.name).all()
     cards_by_id = {item.id: item for item in cards}
     if (card_id is not None and card_id not in cards_by_id) or (
@@ -236,35 +260,43 @@ def settings(household_id):
                                joinedload(HouseholdUser.user)).all())
 
 
+def _card_members(household_id):
+    return HouseholdMember.query.filter_by(household_id=household_id).order_by(HouseholdMember.name)
+
+
+def _card_details(household_id):
+    owner = _card_members(household_id).filter_by(id=request.form.get("owner", type=int)).first_or_404()
+    last_four = _field("last_four")
+    if not re.fullmatch(r"[0-9]{4}", last_four):
+        raise InputError("Enter exactly four digits.")
+    balance = _field("balance")
+    balance_as_of = _optional_date("balance_as_of")
+    if bool(balance) != bool(balance_as_of):
+        raise InputError("Enter the balance and its as-of date together.")
+    card_fields = dict(
+        owner_id=owner.id, last_four=last_four, opened_on=iso_date(_field("opened_on"), "account start"),
+        closing_day=_day("closing_day"), due_day=_day("due_day"),
+        product_started_on=_optional_date("product_started_on"), reward_enrolled_on=_optional_date("reward_enrolled_on"),
+        anniversary_on=_optional_date("anniversary_on"), fee_posted_on=_optional_date("fee_posted_on"),
+        welcome_offer=_text("welcome_offer", "Accepted welcome offer", 255, required=False) or None,
+    )
+    account_fields = dict(balance=decimal_input(balance, "balance") if balance else None, balance_as_of=balance_as_of)
+    return card_fields, account_fields
+
+
 @perkfolio_bp.route("/households/<int:household_id>/cards/new", methods=["GET", "POST"])
 def add_card(household_id):
     household = _household(household_id)
     if request.method == "POST":
-        owner = HouseholdMember.query.filter_by(id=request.form.get("owner", type=int),
-                                               household_id=household.id).first_or_404()
         product = CardProduct.query.filter_by(id=request.form.get("product", type=int)).first_or_404()
         if not adapters_for(product):
             abort(404)
-        last_four = _field("last_four")
-        if not re.fullmatch(r"[0-9]{4}", last_four):
-            raise InputError("Enter exactly four digits.")
         if _field("accept_rules") != "yes":
             raise InputError("Confirm the catalog earning rules before adding the card.")
-        balance = _field("balance")
-        balance_as_of = _optional_date("balance_as_of")
-        if bool(balance) != bool(balance_as_of):
-            raise InputError("Enter the balance and its as-of date together.")
-        account = RewardAccount(household_id=household.id, owner_id=owner.id, program_id=product.program_id,
-                                balance=decimal_input(balance, "balance") if balance else None,
-                                balance_as_of=balance_as_of)
-        card = HouseholdCard(
-            household_id=household.id, owner_id=owner.id, product_id=product.id, reward_account=account,
-            last_four=last_four, opened_on=iso_date(_field("opened_on"), "account start"),
-            closing_day=_day("closing_day"), due_day=_day("due_day"),
-            product_started_on=_optional_date("product_started_on"), reward_enrolled_on=_optional_date("reward_enrolled_on"),
-            anniversary_on=_optional_date("anniversary_on"), fee_posted_on=_optional_date("fee_posted_on"),
-            welcome_offer=_text("welcome_offer", "Accepted welcome offer", 255, required=False) or None,
-        )
+        fields, account_fields = _card_details(household.id)
+        account = RewardAccount(household_id=household.id, owner_id=fields["owner_id"], program_id=product.program_id,
+                                **account_fields)
+        card = HouseholdCard(household_id=household.id, product_id=product.id, reward_account=account, **fields)
         db.session.add(card)
         try:
             db.session.flush()
@@ -288,8 +320,38 @@ def add_card(household_id):
     versions = {**upcoming, **versions}
     return render_template("perkfolio/card_form.html", household=household, products=products, versions=versions,
                            adapters=adapters,
-                           members=HouseholdMember.query.filter_by(household_id=household.id).order_by(
-                               HouseholdMember.name).all())
+                           members=_card_members(household.id).all())
+
+
+@perkfolio_bp.route("/cards/<int:card_id>/edit", methods=["GET", "POST"])
+def edit_card(card_id):
+    card = _card(card_id, write=request.method == "POST")
+    has_imports = ImportBatch.query.filter_by(card_id=card.id, state="confirmed").first() is not None
+    if request.method == "GET":
+        return render_template("perkfolio/edit_card.html", card=card, has_imports=has_imports,
+                               members=_card_members(card.household_id).all())
+
+    values, error = {}, None
+    try:
+        fields, account_fields = _card_details(card.household_id)
+        values = {**fields, **account_fields}
+        if has_imports and fields["last_four"] != card.last_four and _field("confirm_last_four") != "yes":
+            raise InputError("Confirm the last-four change before saving. Future CSV imports will use the new digits.")
+        for field, value in fields.items():
+            setattr(card, field, value)
+        for field, value in account_fields.items():
+            setattr(card.reward_account, field, value)
+        card.reward_account.owner_id = fields["owner_id"]
+        db.session.flush()
+        return _save("Card details saved.", _activity_url(card))
+    except IntegrityError:
+        error = "This owner already has this card product with those last four digits."
+    except InputError as problem:
+        error = str(problem)
+
+    db.session.rollback()
+    return render_template("perkfolio/edit_card.html", card=card, has_imports=has_imports, values=values, error=error,
+                           members=_card_members(card.household_id).all()), 400
 
 
 @perkfolio_bp.route("/cards/<int:card_id>/rules", methods=["GET", "POST"])
@@ -324,6 +386,21 @@ def card_rules(card_id):
                            overrides=overrides, versions=versions)
 
 
+def _show_import(card, *, error=None, status=200):
+    adapter = adapters_for(card.product)
+    if not adapter:
+        abort(404)
+    return render_template("perkfolio/import.html", card=card, adapter=adapter, error=error), status
+
+
+@perkfolio_bp.errorhandler(RequestEntityTooLarge)
+def upload_too_large(error):
+    if request.endpoint == "perkfolio.import_activity":
+        return _show_import(_card(request.view_args["card_id"]), error="The activity CSV must be 512 KB or smaller.",
+                            status=413)
+    return error
+
+
 @perkfolio_bp.route("/cards/<int:card_id>/import", methods=["GET", "POST"])
 def import_activity(card_id):
     card = _card(card_id, write=request.method == "POST")
@@ -331,26 +408,32 @@ def import_activity(card_id):
     if not adapter:
         abort(404)
     if request.method == "GET":
-        return render_template("perkfolio/import.html", card=card, adapter=adapter)
+        return _show_import(card)
 
-    upload = request.files.get("activity")
-    if not upload:
-        raise InputError(f"Choose a {adapter.transaction_label}.")
     try:
-        filename = clean_text(upload.filename, "Filename", 160)
-        if not filename.lower().endswith(".csv"):
-            raise InputError("Choose a .csv file.")
-        filename = secure_filename(filename)
-        if not filename.lower().endswith(".csv"):
-            raise InputError("Choose a .csv file with a valid filename.")
-        file_hash, rows = adapter.parse_csv(upload.stream.read(adapter.max_csv_bytes + 1), card.last_four)
-    finally:
-        upload.close()
+        upload = request.files.get("activity")
+        if not upload:
+            raise InputError(f"Choose a {adapter.transaction_label}.")
+        with closing(upload):
+            basename = upload.filename.replace("\\", "/").rsplit("/", 1)[-1]
+            source_filename = clean_text(basename, "Filename", 160, preserve=True)
+            if not source_filename.lower().endswith(".csv"):
+                raise InputError("Choose a .csv file.")
+            filename = secure_filename(source_filename)
+            if not filename.lower().endswith(".csv"):
+                raise InputError("Choose a .csv file with a valid filename.")
+            file_hash, rows, verification = adapter.parse_csv(
+                upload.stream.read(adapter.max_csv_bytes + 1), card.last_four, source_filename,
+            )
+    except InputError as error:
+        db.session.rollback()
+        return _show_import(card, error=str(error), status=400)
 
     imports.expire_previews(card.id)
     if batch := imports.previous_import(card.id, file_hash):
         return _save(f"This file was already imported ({batch.imported_count} rows).", _activity_url(card))
-    batch = imports.create_preview(card, g.perkfolio_actor, filename, file_hash, rows, adapter.mapping_version)
+    batch = imports.create_preview(card, g.perkfolio_actor, filename, file_hash, rows, adapter.mapping_version,
+                                   source_filename=source_filename, verification=verification)
     db.session.flush()
     return _save("Review the normalized rows before importing.", url_for("perkfolio.preview", card_id=card.id,
                                                                        batch_id=batch.id))
@@ -362,21 +445,38 @@ def preview(card_id, batch_id):
     batch = ImportBatch.query.filter_by(id=batch_id, card_id=card.id, uploaded_by=g.perkfolio_actor).first_or_404()
     if batch.state in {"confirmed", "duplicate"}:
         return redirect(_activity_url(card))
-    if batch.state != "preview" or batch.created_at <= utcnow() - imports.PREVIEW_LIFETIME:
-        abort(410)
-    candidates = imports.duplicate_candidates(card.id, batch.preview)
+    if batch.state not in {"preview", imports.PREVIEW_STATE} or batch.created_at <= utcnow() - imports.PREVIEW_LIFETIME:
+        return _show_import(card, error="This preview expired or was discarded. Upload the file again.", status=410)
+    adapter = adapters_for(card.product)
+    if not adapter:
+        abort(404)
+    if (batch.state != imports.PREVIEW_STATE or batch.mapping_version != adapter.mapping_version
+            or not isinstance(batch.preview, dict)):
+        return _show_import(card, error="This preview is no longer available. Upload the file again.", status=410)
+
+    data = batch.preview
+    candidates = imports.duplicate_candidates(card.id, data["rows"])
     if request.method == "POST":
         if _field("action") == "cancel":
             batch.state, batch.preview = "cancelled", None
             return _save("Preview discarded.", _activity_url(card))
         if _field("action") != "confirm":
-            abort(400)
+            return _show_preview(card, batch, candidates, error="Choose Confirm import or Discard preview."), 400
         try:
             signature = _csv_preview_serializer(card.id, batch.id).loads(
                 _field("preview_token"), max_age=int(imports.PREVIEW_LIFETIME.total_seconds()),
             )
-            if signature != _field("candidates"):
+            if signature != [_field("candidates"), fingerprint(data)]:
                 raise InputError("Review the CSV preview again before importing.")
+            if data["last_four"] != card.last_four or data["owner_id"] != card.owner_id:
+                raise InputError("The selected card’s digits or owner changed. Upload the file again.")
+            verification = adapter.card_verification(
+                data["source_filename"], card.last_four, data["verification"] == "csv_card_column",
+            )
+            if verification != data["verification"]:
+                raise InputError("The card verification changed. Upload the file again.")
+            if verification == "selected_card_confirmation" and _field("confirm_selected_card") != "yes":
+                raise InputError("Confirm that this single-card Chase export belongs to the selected card.")
             selected = {int(row) for row in request.form.getlist("rows")}
             changed_cycles = imports.confirm_import(card, batch, selected, _field("pre_open") == "yes",
                                                     _field("candidates"))
@@ -385,7 +485,7 @@ def preview(card_id, batch_id):
         except InputError as error:
             return _show_preview(card, batch, candidates, error=str(error)), 400
         except ValueError:
-            abort(400)
+            return _show_preview(card, batch, candidates, error="Select valid rows from this preview."), 400
         if changed_cycles:
             reconciliation.reconcile_matches(card, _tolerance())
             reconciliation.refresh_cycles(card, changed_cycles)
@@ -401,10 +501,11 @@ def _csv_preview_serializer(card_id, batch_id):
 
 def _show_preview(card, batch, candidates, error=None):
     signature = imports.candidate_signature(candidates)
-    return render_template("perkfolio/preview.html", card=card, batch=batch, candidates=candidates,
-                           candidate_signature=signature, error=error,
-                           preview_token=_csv_preview_serializer(card.id, batch.id).dumps(signature),
-                           counts=Counter(row["kind"] for row in batch.preview))
+    data = batch.preview
+    return render_template("perkfolio/preview.html", card=card, batch=batch, candidates=candidates, rows=data["rows"],
+                           verification=data["verification"], candidate_signature=signature, error=error,
+                           preview_token=_csv_preview_serializer(card.id, batch.id).dumps([signature, fingerprint(data)]),
+                           counts=Counter(row["kind"] for row in data["rows"]))
 
 
 def _reward_preview_serializer(card_id):

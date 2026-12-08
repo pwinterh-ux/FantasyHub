@@ -1,5 +1,5 @@
 {% extends "perkfolio/layout.html" %}
-{% from "perkfolio/_ui.html" import card_nav, csrf, status %}
+{% from "perkfolio/_ui.html" import card_actions, csrf, status %}
 {% block panel %}
 <header class="pf-top">
   <div>
@@ -11,13 +11,13 @@
   </div>
   {% if household %}
   <div class="pf-actions">
-    <a class="pf-button pf-secondary" href="{{ url_for('perkfolio.settings', household_id=household.id) }}">Household</a>
-    {% if cards %}<a class="pf-button pf-secondary" href="{{ url_for('perkfolio.add_card', household_id=household.id) }}">Add a card</a>{% endif %}
-    {% if card %}<a class="pf-button" href="{{ url_for('perkfolio.import_activity', card_id=card.id) }}">Import CSV</a>{% endif %}
+    <a class="pf-button pf-secondary" href="{{ url_for('perkfolio.cards', household=household.id) }}">Manage cards</a>
+    <a class="pf-button pf-secondary" href="{{ url_for('perkfolio.add_card', household_id=household.id) }}">Add a card</a>
+    <a class="pf-button pf-secondary" href="{{ url_for('perkfolio.settings', household_id=household.id) }}">Household settings</a>
   </div>
   {% endif %}
 </header>
-{% if card %}{{ card_nav(card, 'activity') }}{% endif %}
+{% if card %}{{ card_actions(card, 'activity') }}{% endif %}
 {% if household %}
   {% if households|length > 1 %}
   <form class="pf-toolbar" method="get" aria-label="Select household">
@@ -167,7 +167,6 @@
   <section class="pf-section pf-form-card">
     <h2>Add your first card</h2>
     <p>Choose a product and confirm the earning rules to start importing transactions.</p>
-    <a class="pf-button" href="{{ url_for('perkfolio.add_card', household_id=household.id) }}">Add a card</a>
   </section>
   {% endif %}
 {% else %}

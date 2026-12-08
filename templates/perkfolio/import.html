@@ -1,14 +1,20 @@
 {% extends "perkfolio/layout.html" %}
-{% from "perkfolio/_ui.html" import csrf, page_header %}
-{% block pf_title %}Import card activity{% endblock %}
+{% from "perkfolio/_ui.html" import csrf, card_actions %}
+{% block pf_title %}Import transactions{% endblock %}
 {% block panel %}
-{{ page_header(card, 'Import card activity', 'activity') }}
+<header class="pf-top">
+  <div><p class="pf-product">Perkfolio</p><h1>Import transactions</h1>
+    <p class="pf-subtitle">{{ card.product.name }} · •••• {{ card.last_four }} · {{ card.owner.name }}</p>
+  </div>
+</header>
+{{ card_actions(card, 'import') }}
 <form class="pf-section pf-form-card pf-form" method="post" enctype="multipart/form-data">
   {{ csrf(token) }}
   <h2>{{ adapter.transaction_label }}</h2>
+  {% if error %}<p class="pf-alert pf-inline-alert" role="alert">{{ error }}</p>{% endif %}
   <p>Choose an export for the card ending in {{ card.last_four }}. Review the normalized transactions before saving them.</p>
   <label>Activity file<input type="file" name="activity" accept=".csv,text/csv" required></label>
   <p class="pf-muted">UTF-8 CSV, up to 512 KB and 2,000 rows. Perkfolio saves the normalized activity and import metadata.</p>
-  <button class="pf-button">Preview transactions</button>
+  <button class="pf-button">{{ "Try another file" if error else "Preview transactions" }}</button>
 </form>
 {% endblock %}

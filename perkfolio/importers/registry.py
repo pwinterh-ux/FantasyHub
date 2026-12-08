@@ -13,6 +13,7 @@ class IssuerAdapters:
     mapping_version: str
     max_csv_bytes: int
     parse_csv: Callable
+    card_verification: Callable
     parse_rewards: Callable
     rewards_source: str
 
@@ -20,7 +21,7 @@ class IssuerAdapters:
 ADAPTERS = {
     "chase": IssuerAdapters(
         "Chase activity CSV", "Chase Rewards Activity text", chase.MAPPING_VERSION, chase.MAX_BYTES,
-        chase.parse_activity, chase_rewards.parse_rewards_text, "chase_rewards_text",
+        chase.parse_activity, chase.card_verification, chase_rewards.parse_rewards_text, "chase_rewards_text",
     ),
 }
 MAX_CSV_BYTES = max(adapter.max_csv_bytes for adapter in ADAPTERS.values())

@@ -1,0 +1,26 @@
+{% from "perkfolio/_ui.html" import days %}
+
+{% macro card_fields(members, values, account, is_edit=false) %}
+<div class="pf-fields">
+  {{ caller() }}
+  <label>Card owner<select name="owner" required>
+    {% for member in members %}<option value="{{ member.id }}"{% if values.owner_id == member.id %} selected{% endif %}>{{ member.name }}</option>{% endfor %}
+  </select></label>
+  <label>Last four digits<input name="last_four" value="{{ values.last_four|default('') }}" minlength="4" maxlength="4" pattern="[0-9]{4}" inputmode="numeric" required autocomplete="off"></label>
+  <label>Account opened / current card started<input name="opened_on" type="date" value="{{ values.opened_on|default('') }}" required></label>
+  {{ days('closing_day', 'Statement closing day', values.closing_day) }}
+  {{ days('due_day', 'Payment due day', values.due_day) }}
+</div>
+<details class="pf-advanced"{% if is_edit %} open{% endif %}>
+  <summary>Advanced dates and account details</summary>
+  <div class="pf-fields">
+    <label>Product effective date<input name="product_started_on" type="date" value="{{ values.product_started_on or '' }}"></label>
+    <label>Reward enrollment date<input name="reward_enrolled_on" type="date" value="{{ values.reward_enrolled_on or '' }}"></label>
+    <label>Anniversary date<input name="anniversary_on" type="date" value="{{ values.anniversary_on or '' }}"></label>
+    <label>Expected fee posting date<input name="fee_posted_on" type="date" value="{{ values.fee_posted_on or '' }}"></label>
+    <label>Current reward balance<input name="balance" inputmode="decimal" value="{{ account.balance if account.balance is defined and account.balance is not none else '' }}" placeholder="Optional"></label>
+    <label>Balance as of<input name="balance_as_of" type="date" value="{{ account.balance_as_of or '' }}"></label>
+    <label class="pf-wide">Accepted welcome offer<input name="welcome_offer" maxlength="255" value="{{ values.welcome_offer or '' }}" placeholder="Optional"></label>
+  </div>
+</details>
+{% endmacro %}

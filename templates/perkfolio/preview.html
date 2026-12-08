@@ -1,13 +1,25 @@
 {% extends "perkfolio/layout.html" %}
-{% from "perkfolio/_ui.html" import csrf, page_header %}
+{% from "perkfolio/_ui.html" import card_actions, csrf %}
 {% block pf_title %}Import preview{% endblock %}
 {% block panel %}
-{{ page_header(card, 'Review import', 'activity') }}
+<header class="pf-top">
+  <div><p class="pf-product">Perkfolio</p><h1>Review import</h1>
+    <p class="pf-subtitle">{{ card.product.name }} · •••• {{ card.last_four }} · {{ card.owner.name }}</p>
+  </div>
+  <a class="pf-button pf-secondary" href="{{ url_for('perkfolio.import_activity', card_id=card.id) }}">Try another file</a>
+</header>
+{{ card_actions(card, 'import') }}
 <section class="pf-section">
   <div class="pf-section-header"><div><h2>{{ batch.filename }}</h2>
     <p>{{ batch.row_count }} rows · {{ candidates|length }} duplicate candidates ·
       {% for kind, count in counts.items() %}{{ count }} {{ kind }}{% if count != 1 %}s{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}
-    </p></div></div>
+    </p>
+    {% if verification == 'csv_card_column' %}<p>Card verified from CSV rows.</p>
+    {% elif verification == 'chase_filename' %}<p>Card verified from Chase filename.</p>{% endif %}
+  </div></div>
+  {% if verification == 'selected_card_confirmation' %}
+  <p class="pf-alert"><strong>Confirm the destination card.</strong> This CSV does not include a Card column, and its filename does not identify a Chase card. Confirm that it belongs to {{ card.product.name }} ending in {{ card.last_four }}, owned by {{ card.owner.name }}.</p>
+  {% endif %}
   {% if error %}<p class="pf-alert" role="alert">{{ error }}</p>{% endif %}
   <form method="post">
     {{ csrf(token) }}
@@ -17,7 +29,7 @@
       <table class="pf-table">
         <thead><tr><th scope="col">Keep</th><th scope="col">Transaction / posted</th><th scope="col">Description</th><th scope="col">Type</th><th scope="col">Signed amount</th><th scope="col">Eligible spend</th><th scope="col">Review</th></tr></thead>
         <tbody>
-          {% for row in batch.preview %}
+          {% for row in rows %}
           {% set possible_duplicate = candidates.get(row.source_row) %}
           {% set pre_open = row.transaction_date < card.opened_on.isoformat() %}
           <tr>
@@ -34,7 +46,10 @@
       </table>
     </div>
     <div class="pf-form pf-section-footer">
-      {% if batch.preview|selectattr('transaction_date', 'lt', card.opened_on.isoformat())|list %}
+      {% if verification == 'selected_card_confirmation' %}
+      <label class="pf-check"><input type="checkbox" name="confirm_selected_card" value="yes"> I confirm this single-card Chase export belongs to this card.</label>
+      {% endif %}
+      {% if rows|selectattr('transaction_date', 'lt', card.opened_on.isoformat())|list %}
       <label class="pf-check"><input type="checkbox" name="pre_open" value="yes"> Allow selected rows before the account start date</label>
       {% endif %}
       <div class="pf-actions">
