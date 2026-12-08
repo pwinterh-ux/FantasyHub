@@ -5,7 +5,7 @@ from datetime import date
 from decimal import Decimal
 import re
 
-from flask import abort, current_app, flash, g, redirect, render_template, request, url_for
+from flask import abort, current_app, flash, g, jsonify, redirect, render_template, request, url_for
 from flask_login import current_user
 from itsdangerous import BadData, URLSafeTimedSerializer
 from sqlalchemy import exists, select, update
@@ -24,7 +24,7 @@ from .models import (
     ImportBatch, ObservedReward, ProductVersion, ReconciliationCycle, RewardAccount, RewardMatch,
     utcnow,
 )
-from .services import activity, imports, reconciliation
+from .services import activity, discrepancies, imports, reconciliation, reward_accounts, rule_review
 from .services.reward_engine import CATEGORIES, COMMON_RATES, recalculate
 from .validation import (
     EVIDENCE_KINDS, MAX_EVIDENCE_ROWS, MAX_EVIDENCE_TEXT, RATE, REWARD_TRANSACTION_KINDS,
@@ -33,7 +33,7 @@ from .validation import (
 )
 
 CSRF_KEY = "perkfolio_csrf"
-REWARD_PREVIEW_FIELDS = ("activity_date", "description", "kind", "amount", "points", "multiplier", "unit")
+REWARD_PREVIEW_FIELDS = ("activity_date", "description", "kind", "amount", "points", "multiplier", "posting_status", "unit")
 REWARD_PREVIEW_MAX_AGE = 15 * 60
 REWARD_PREVIEW_MATCH_REASON = "Confirmed during rewards import preview."
 ACTIVITY_PAGE_SIZE = 40
@@ -61,8 +61,9 @@ def private_response(response):
 @perkfolio_bp.context_processor
 def template_context():
     return {"token": csrf_token(CSRF_KEY), "status_labels": reconciliation.STATUS_LABELS,
-            "match_labels": reconciliation.MATCH_LABELS, "cause_labels": reconciliation.REVIEW_CAUSES,
-            "reward_transaction_kinds": REWARD_TRANSACTION_KINDS}
+            "match_labels": reconciliation.MATCH_LABELS,
+            "cause_labels": reconciliation.REVIEW_CAUSES | discrepancies.CAUSE_LABELS,
+            "reward_transaction_kinds": REWARD_TRANSACTION_KINDS, "evidence_kinds": EVIDENCE_KINDS}
 
 
 @perkfolio_bp.app_template_filter("perkfolio_number")
@@ -81,6 +82,8 @@ perkfolio_bp.add_app_template_filter(redact_airline_ticket, "perkfolio_mask_tick
 @perkfolio_bp.errorhandler(InputError)
 def input_error(error):
     db.session.rollback()
+    if request.path.startswith("/perkfolio/api/"):
+        return jsonify(error=str(error)), 409 if isinstance(error, rule_review.StaleImpact) else 400
     return render_template("perkfolio/error.html", message=str(error)), 400
 
 
@@ -307,6 +310,9 @@ def add_card(household_id):
             db.session.flush()
         except IntegrityError:
             raise InputError("This card is already in the household.") from None
+        if account.balance is not None:
+            reward_accounts.record_balance(account, account.balance, account.balance_as_of, "unspecified",
+                                           g.perkfolio_actor, source="legacy_saved")
         return _save("Card added.", _activity_url(card))
     catalog = CardProduct.query.options(joinedload(CardProduct.program)).order_by(CardProduct.issuer, CardProduct.name)
     products, adapters = [], {}
@@ -342,11 +348,19 @@ def edit_card(card_id):
         values = {**fields, **account_fields}
         if has_imports and fields["last_four"] != card.last_four and _field("confirm_last_four") != "yes":
             raise InputError("Confirm the last-four change before saving. Future CSV imports will use the new digits.")
+        actual_account = reward_accounts.account_for_card(card, lock=True)
+        shared = actual_account.id != card.reward_account_id or reward_accounts.cards_feeding(actual_account).count() > 1
+        balance_changed = any(getattr(card.reward_account, key) != value for key, value in account_fields.items())
+        if shared and (fields["owner_id"] != card.owner_id or balance_changed):
+            raise InputError("Use the shared rewards account to record balances. Its cards must keep the same owner.")
         for field, value in fields.items():
             setattr(card, field, value)
         for field, value in account_fields.items():
             setattr(card.reward_account, field, value)
         card.reward_account.owner_id = fields["owner_id"]
+        if balance_changed and account_fields["balance"] is not None:
+            reward_accounts.record_balance(card.reward_account, account_fields["balance"], account_fields["balance_as_of"],
+                                           "unspecified", g.perkfolio_actor, source="legacy_saved")
         db.session.flush()
         return _save("Card details saved.", _activity_url(card))
     except IntegrityError:
@@ -380,6 +394,7 @@ def card_rules(card_id):
         end = _optional_date("effective_through")
         if end and end < start:
             raise InputError("The end date must follow the start date.")
+        rule_review.check_manual_override(card, merchant, start, end)
         db.session.add(CardRuleOverride(card_id=card.id, merchant=merchant, category=category,
                                         custom_category=custom_category, total_multiplier=multiplier,
                                         effective_from=start, effective_through=end))
@@ -525,8 +540,11 @@ def preview_rewards(card_id):
         abort(404)
     try:
         rows = adapter.parse_rewards(request.form.get("rewards_text", ""))
-        for row in rows:
-            validate_reward_unit(card.product.program, row["unit"])
+        for index, row in enumerate(rows, 1):
+            try:
+                validate_reward_unit(card.product.program, row["unit"])
+            except InputError as error:
+                raise InputError(f"Chase rewards entry {index}. {error}") from None
     except InputError as error:
         return _show_reconcile(card, paste_error=str(error)), 400
     fields = [[str(row[key]) if row[key] is not None else "" for key in REWARD_PREVIEW_FIELDS] for row in rows]
@@ -543,16 +561,22 @@ def _reward_candidate_signature(proposed):
                 str(transaction.calculation.multiplier), redact_airline_ticket(transaction.description))
 
     return fingerprint([
-        (duplicate, decision.method if decision else None, decision.issue if decision else None,
+        (duplicate, row["existing_id"], row["transition"], row["duplicate_warning"], row["allow_distinct"], row["occurrence_count"],
+         decision.method if decision else None, decision.issue if decision else None,
          transaction_snapshot(decision.transaction) if decision and decision.transaction else None,
          [(transaction_snapshot(candidate.transaction), candidate.score, candidate.similarity)
           for candidate in decision.alternatives] if decision else [])
-        for _, duplicate, decision in proposed
+        for row, duplicate, decision in proposed
     ])
 
 
+def _reward_destination(card):
+    return [card.household_id, card.owner_id, card.last_four, reward_accounts.account_for_card(card).id]
+
+
 def _show_rewards_preview(card, adapter, fields, proposed, error=None, status=200):
-    payload = {"fields": fields, "candidates": _reward_candidate_signature(proposed)}
+    payload = {"fields": fields, "candidates": _reward_candidate_signature(proposed),
+               "destination": _reward_destination(card)}
     return render_template(
         "perkfolio/rewards_preview.html", card=card, adapter=adapter,
         rows=proposed, preview_token=_reward_preview_serializer(card.id).dumps(payload),
@@ -572,12 +596,15 @@ def _load_rewards_preview(card, message):
         raise InputError(message)
     rows = []
     for row in fields:
-        if (not isinstance(row, list) or len(row) != len(REWARD_PREVIEW_FIELDS)
+        if (not isinstance(row, list) or len(row) not in {7, len(REWARD_PREVIEW_FIELDS)}
                 or not all(isinstance(value, str) for value in row) or row[-1] not in {"points", "miles"}):
             raise InputError(message)
         *values, unit = row
         validate_reward_unit(card.product.program, unit)
-        rows.append(validate_reward_evidence(*values, require_amount=True, unit=unit))
+        status = values.pop() if len(values) == 7 else "unknown"
+        rows.append(validate_reward_evidence(*values, require_amount=True, unit=unit, posting_status=status))
+    if "destination" in payload and payload["destination"] != _reward_destination(card):
+        raise InputError("The card or rewards account changed. Preview the issuer activity again.")
     return fields, rows, payload["candidates"]
 
 
@@ -619,20 +646,28 @@ def _confirm_rewards(card):
                                      error="Available matches changed. Review this new preview before importing.", status=409)
     try:
         choices = _reward_match_choices(proposed)
+        allowed = {str(index) for index, (row, _, _) in enumerate(proposed, 1) if row["allow_distinct"]}
+        requested = request.form.getlist("distinct")
+        if set(requested) - allowed or len(set(requested)) != len(requested):
+            raise InputError("Choose distinct occurrences from this preview.")
+        distinct = {int(index) for index in requested}
     except InputError as error:
         return _show_rewards_preview(card, adapter, fields, proposed, error=str(error), status=400)
 
-    added = reconciliation.add_evidence(card, g.perkfolio_actor, rows, source=adapter.rewards_source)
-    new_indexes = (index for index, (_, duplicate, _) in enumerate(proposed, 1) if not duplicate)
+    added = reconciliation.add_evidence(card, g.perkfolio_actor, rows, source=adapter.rewards_source,
+                                        distinct_indexes=distinct)
+    new_indexes = [index for index, (_, duplicate, _) in enumerate(proposed, 1)
+                   if not duplicate or index in distinct]
+    imports_by_index = dict(zip(new_indexes, added, strict=True))
     deferred = set()
-    for index, entry in zip(new_indexes, added, strict=True):
-        if index in choices:
-            transaction = choices[index]
-            if transaction is None:
-                deferred.add(entry.id)
-            else:
-                reconciliation.manual_match(entry, transaction, g.perkfolio_actor, REWARD_PREVIEW_MATCH_REASON)
-    matches = reconciliation.reconcile_matches(card, _tolerance(), defer_ids=deferred) if added else {}
+    for index, transaction in choices.items():
+        entry = imports_by_index.get(index) or db.session.get(ObservedReward, proposed[index - 1][0]["existing_id"])
+        if transaction is None:
+            deferred.add(entry.id)
+        else:
+            reconciliation.manual_match(entry, transaction, g.perkfolio_actor, REWARD_PREVIEW_MATCH_REASON)
+    changed = any(row["transition"] or row["duplicate_warning"] for row, _, _ in proposed)
+    matches = reconciliation.reconcile_matches(card, _tolerance(), defer_ids=deferred) if added or changed else {}
     matched = sum(matches[entry].transaction is not None for entry in added if entry in matches)
     account_activity = sum(entry.kind not in REWARD_TRANSACTION_KINDS for entry in added)
     unmatched = len(added) - matched - account_activity
@@ -688,6 +723,7 @@ def _show_reconcile(card, paste_error=None):
     return render_template("perkfolio/reconcile.html", card=card, evidence=evidence, adapter=adapters_for(card.product),
                            reviews=reconciliation.active_reviews(card.id), cycles=cycles, selected=selected, prefill=prefill,
                            statement_buckets=reconciliation.BUCKETS, evidence_kinds=EVIDENCE_KINDS,
+                           statement_causes=reconciliation.REVIEW_CAUSES,
                            default_tolerance=_tolerance(), paste_error=paste_error, max_evidence_text=MAX_EVIDENCE_TEXT)
 
 
@@ -702,6 +738,11 @@ def match(card_id, evidence_id):
             reconciliation.withdraw_evidence(evidence, g.perkfolio_actor, _text("reason", "Reason", 255))
         elif action == "restore" and evidence.withdrawn_at:
             evidence.withdrawn_at, evidence.withdrawn_by, evidence.withdrawal_reason = None, None, None
+        elif action == "confirm_occurrence" and not transaction_evidence and not evidence.withdrawn_at:
+            reward_accounts.account_for_card(card, lock=True)
+            reconciliation.review_account_evidence(
+                evidence, g.perkfolio_actor, confirm_occurrence=True, notes=_text("reason", "Reason", 255),
+            )
         elif action == "clear" and transaction_evidence and not evidence.withdrawn_at:
             reconciliation.clear_manual_match(evidence)
         elif action == "match" and transaction_evidence and not evidence.withdrawn_at:
@@ -724,6 +765,6 @@ def recalculate_transaction(card_id, transaction_id):
     if transaction.kind not in REWARD_TRANSACTION_KINDS:
         abort(404)
     recalculate(card, transaction, g.perkfolio_actor)
-    reconciliation.reconcile_matches(card, _tolerance())
+    reconciliation.reconcile_matches(card, _tolerance(), assign=False)
     reconciliation.refresh_cycles(card, {transaction.cycle_close})
     return _save("Transaction rewards recalculated.", _activity_url(card))

@@ -234,6 +234,7 @@ class RewardCalculation(db.Model):
     calculated_at = db.Column(db.DateTime, nullable=False, default=utcnow)
     recalculated_by = db.Column(db.ForeignKey("users.id", ondelete="SET NULL"))
     transaction = db.relationship(CardTransaction, back_populates="calculation")
+    override = db.relationship(CardRuleOverride)
     version = db.relationship(ProductVersion)
     components = db.relationship("RewardComponent", cascade="all, delete-orphan", order_by="RewardComponent.id")
 
@@ -252,7 +253,10 @@ class RewardComponent(db.Model):
 
 class ObservedReward(db.Model):
     __tablename__ = "perkfolio_observed_rewards"
-    __table_args__ = (UniqueConstraint("card_id", "fingerprint", "occurrence"),)
+    __table_args__ = (
+        UniqueConstraint("card_id", "fingerprint", "occurrence"),
+        db.Index("ix_pf_evidence_account_date", "reward_account_id", "activity_date"),
+    )
 
     id = db.Column(db.Integer, primary_key=True)
     card_id = db.Column(db.ForeignKey(HouseholdCard.id, ondelete="CASCADE"), nullable=False)
@@ -268,6 +272,8 @@ class ObservedReward(db.Model):
     points = db.Column(ExactNumeric(), nullable=False)
     multiplier = db.Column(ExactNumeric(8, 4))
     source = db.Column(db.String(48), nullable=False)
+    posting_status = db.Column(db.String(12), nullable=False, default="unknown", server_default="unknown")
+    duplicate_review = db.Column(db.String(12), nullable=False, default="none", server_default="none")
     requires_manual_match = db.Column(db.Boolean, nullable=False, default=False)
     withdrawn_at = db.Column(db.DateTime)
     withdrawn_by = db.Column(db.ForeignKey("users.id", ondelete="SET NULL"))
@@ -331,6 +337,140 @@ class ReviewItem(db.Model):
     detail = db.Column(db.String(255), nullable=False)
     opened_at = db.Column(db.DateTime, nullable=False, default=utcnow)
     resolved_at = db.Column(db.DateTime)
+
+
+class RewardAccountLink(db.Model):
+    """Map an additional card to an issuer account already represented in the household."""
+
+    __tablename__ = "perkfolio_reward_account_links"
+
+    card_id = db.Column(db.ForeignKey(HouseholdCard.id, ondelete="CASCADE"), primary_key=True)
+    account_id = db.Column(db.ForeignKey(RewardAccount.id), nullable=False, index=True)
+    created_by = db.Column(db.ForeignKey("users.id", ondelete="SET NULL"))
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    account = db.relationship(RewardAccount)
+
+
+class RewardEvidenceDecision(db.Model):
+    __tablename__ = "perkfolio_evidence_decisions"
+
+    id = db.Column(db.Integer, primary_key=True)
+    evidence_id = db.Column(db.ForeignKey(ObservedReward.id), nullable=False, index=True)
+    actor_id = db.Column(db.ForeignKey("users.id", ondelete="SET NULL"))
+    before = db.Column(db.JSON, nullable=False)
+    after = db.Column(db.JSON, nullable=False)
+    notes = db.Column(db.String(255))
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+
+
+class ConfirmedRewardTransfer(db.Model):
+    """An explicit household pairing of two existing issuer observations."""
+
+    __tablename__ = "perkfolio_confirmed_transfers"
+
+    id = db.Column(db.Integer, primary_key=True)
+    household_id = db.Column(db.ForeignKey(Household.id), nullable=False, index=True)
+    outgoing_id = db.Column(db.ForeignKey(ObservedReward.id), nullable=False, unique=True)
+    incoming_id = db.Column(db.ForeignKey(ObservedReward.id), nullable=False, unique=True)
+    confirmed_by = db.Column(db.ForeignKey("users.id", ondelete="SET NULL"))
+    notes = db.Column(db.String(255), nullable=False)
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+
+
+class RewardBalance(db.Model):
+    __tablename__ = "perkfolio_reward_balances"
+    __table_args__ = (db.Index("ix_pf_balance_account_scope_date", "account_id", "scope", "observed_on"),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    household_id = db.Column(db.ForeignKey(Household.id, ondelete="CASCADE"), nullable=False)
+    account_id = db.Column(db.ForeignKey(RewardAccount.id), nullable=False)
+    program_id = db.Column(db.ForeignKey(RewardProgram.id), nullable=False)
+    unit = db.Column(db.String(24), nullable=False)
+    balance = db.Column(ExactNumeric(), nullable=False)
+    observed_on = db.Column(db.Date, nullable=False)
+    observed_at = db.Column(db.DateTime)
+    day_end = db.Column(db.Boolean, nullable=False, default=False)
+    scope = db.Column(db.String(16), nullable=False)
+    source = db.Column(db.String(32), nullable=False)
+    checkpoint = db.Column(db.Boolean, nullable=False, default=False)
+    notes = db.Column(db.String(255))
+    supersedes_id = db.Column(db.ForeignKey("perkfolio_reward_balances.id"), unique=True)
+    created_by = db.Column(db.ForeignKey("users.id", ondelete="SET NULL"))
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+
+
+class RewardActivityCoverage(db.Model):
+    __tablename__ = "perkfolio_reward_activity_coverage"
+    __table_args__ = (UniqueConstraint("account_id", "starts_on", "ends_on", "scope"),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    account_id = db.Column(db.ForeignKey(RewardAccount.id), nullable=False)
+    starts_on = db.Column(db.Date, nullable=False)
+    ends_on = db.Column(db.Date, nullable=False)
+    scope = db.Column(db.String(16), nullable=False)
+    created_by = db.Column(db.ForeignKey("users.id", ondelete="SET NULL"))
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    revoked_at = db.Column(db.DateTime)
+    revoked_by = db.Column(db.ForeignKey("users.id", ondelete="SET NULL"))
+
+
+class EarningProposal(db.Model):
+    __tablename__ = "perkfolio_earning_proposals"
+    __table_args__ = (UniqueConstraint("card_id", "issue_key"),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    card_id = db.Column(db.ForeignKey(HouseholdCard.id, ondelete="CASCADE"), nullable=False)
+    issue_key = db.Column(db.String(64), nullable=False)
+    status = db.Column(db.String(16), nullable=False, default="open")
+    evidence = db.Column(db.JSON, nullable=False)
+    terms = db.Column(db.JSON, nullable=False)
+    revision = db.Column(db.Integer, nullable=False, default=1)
+    approved_impact = db.Column(db.String(64))
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    updated_at = db.Column(db.DateTime, nullable=False, default=utcnow, onupdate=utcnow)
+    decisions = db.relationship("ProposalDecision", order_by="ProposalDecision.id")
+
+
+class ProposalDecision(db.Model):
+    __tablename__ = "perkfolio_proposal_decisions"
+
+    id = db.Column(db.Integer, primary_key=True)
+    proposal_id = db.Column(db.ForeignKey(EarningProposal.id), nullable=False, index=True)
+    actor_id = db.Column(db.ForeignKey("users.id", ondelete="SET NULL"))
+    action = db.Column(db.String(24), nullable=False)
+    impact_signature = db.Column(db.String(64))
+    notes = db.Column(db.String(255))
+    terms = db.Column(db.JSON, nullable=False)
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+
+
+class CardEarningRule(db.Model):
+    __tablename__ = "perkfolio_card_earning_rules"
+
+    id = db.Column(db.Integer, primary_key=True)
+    proposal_id = db.Column(db.ForeignKey(EarningProposal.id), nullable=False, unique=True)
+    card_id = db.Column(db.ForeignKey(HouseholdCard.id), nullable=False, index=True)
+    scope = db.Column(db.String(16), nullable=False)
+    selector = db.Column(db.String(255), nullable=False)
+    mode = db.Column(db.String(12), nullable=False)
+    multiplier = db.Column(ExactNumeric(8, 4), nullable=False)
+    category = db.Column(db.String(40))
+    effective_from = db.Column(db.Date, nullable=False)
+    effective_through = db.Column(db.Date, nullable=False)
+    disabled_at = db.Column(db.DateTime)
+
+
+class RewardCalculationAudit(db.Model):
+    __tablename__ = "perkfolio_calculation_audits"
+
+    id = db.Column(db.Integer, primary_key=True)
+    transaction_id = db.Column(db.ForeignKey(CardTransaction.id, ondelete="CASCADE"), nullable=False, index=True)
+    proposal_id = db.Column(db.ForeignKey(EarningProposal.id))
+    actor_id = db.Column(db.ForeignKey("users.id", ondelete="SET NULL"))
+    action = db.Column(db.String(16), nullable=False)
+    before = db.Column(db.JSON, nullable=False)
+    after = db.Column(db.JSON, nullable=False)
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
 
 
 TABLES = [table for table in db.metadata.sorted_tables if table.name.startswith("perkfolio_")]

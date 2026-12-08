@@ -6,17 +6,34 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from sqlalchemy import inspect, select
+from sqlalchemy.schema import CreateColumn
 
 from app import create_app, db
 from perkfolio.catalog import sync_catalog
-from perkfolio.models import CardProduct, EarningRule, ProductVersion, RewardProgram, TABLES
+from perkfolio.models import (
+    CardProduct, EarningRule, ObservedReward, ProductVersion, RewardAccount, RewardBalance, RewardProgram, TABLES,
+)
+from perkfolio.services.reward_accounts import record_balance
 
 CATALOG_TABLES = {model.__table__ for model in (CardProduct, EarningRule, ProductVersion, RewardProgram)}
 
 
 def migrate():
     db.metadata.create_all(bind=db.engine, tables=TABLES, checkfirst=True)
+    evidence = ObservedReward.__table__
+    with db.engine.begin() as connection:
+        current = {column["name"] for column in inspect(connection).get_columns(evidence.name)}
+        for name in ("posting_status", "duplicate_review"):
+            if name not in current:
+                column = CreateColumn(evidence.c[name]).compile(dialect=connection.dialect)
+                connection.exec_driver_sql(f"ALTER TABLE {evidence.name} ADD COLUMN {column}")
+        for index in evidence.indexes:
+            index.create(connection, checkfirst=True)
     sync_catalog()
+    for account in RewardAccount.query.filter(RewardAccount.balance.is_not(None),
+                                             RewardAccount.balance_as_of.is_not(None)):
+        if not RewardBalance.query.filter_by(account_id=account.id, source="legacy_saved").first():
+            record_balance(account, account.balance, account.balance_as_of, "unspecified", None, source="legacy_saved")
     db.session.commit()
 
 

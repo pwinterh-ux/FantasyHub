@@ -31,7 +31,7 @@
         <tr>
           <th scope="row">
             <a class="pf-link" href="{{ url_for('perkfolio.match', card_id=card.id, evidence_id=row.id) }}">{{ row.description|perkfolio_mask_ticket }}</a>
-            <small>{{ row.activity_date }} · {{ evidence_kinds[row.kind] }}</small>
+            <small>{{ row.activity_date }} · {{ evidence_kinds[row.kind] }}{% if row.posting_status != "unknown" %} · {{ row.posting_status|title }}{% endif %}</small>
           </th>
           <td class="pf-number">{{ row.amount|perkfolio_number }}</td>
           <td class="pf-number">{{ (match.transaction.calculation.total if match else none)|perkfolio_number }}
@@ -42,8 +42,9 @@
           <td>
             {% if row.withdrawn_at %}
               <span class="pf-status pf-status--calculated_only">Withdrawn</span>
-            {% elif row.kind in ('transfer', 'adjustment') %}
+            {% elif row.kind not in reward_transaction_kinds %}
               <span class="pf-status pf-status--calculated_only">Account activity</span>
+              {% if row.duplicate_review == "required" %}<small>Review identical occurrences</small>{% endif %}
             {% else %}
               {{ status('needs_review' if issue or not match else 'transaction_confirmed', status_labels) }}
               {% if match %}
@@ -68,7 +69,7 @@
     {% for ref, issue in reviews|dictsort %}
     <li>
       <div><strong>{{ cause_labels[issue.cause] }}</strong><small>{{ issue.detail }}</small></div>
-      {% if ref.startswith('match:evidence:') %}
+      {% if ref.startswith('match:evidence:') or ref.startswith('account:') %}
         <a class="pf-link" href="{{ url_for('perkfolio.match', card_id=card.id, evidence_id=ref.split(':')[-1]|int) }}">Review evidence</a>
       {% elif ref.startswith('cycle:') %}
         <a class="pf-link" href="{{ url_for('perkfolio.reconcile', card_id=card.id, closing=ref.split(':')[1], _anchor='statement') }}">{{ ref.split(':')[1] }} statement</a>
@@ -84,10 +85,10 @@
     <form method="post" class="pf-form" action="{{ url_for('perkfolio.reconcile', card_id=card.id) }}">
       {{ csrf(token) }}<input type="hidden" name="action" value="evidence">
       <label>One comma-separated row per activity item
-        <small>Date (YYYY-MM-DD), description, type, amount, {{ unit }}, multiplier</small>
+        <small>Date (YYYY-MM-DD), description, type, amount, {{ unit }}, multiplier, optional posting status</small>
         <textarea name="evidence" rows="5" maxlength="{{ max_evidence_text }}" required aria-describedby="pf-evidence-help" placeholder="2026-11-18, Example Merchant, purchase, 22.50, 67.50, 3"></textarea>
       </label>
-      <p class="pf-muted" id="pf-evidence-help">Types are purchase, refund, transfer, and adjustment. Quote descriptions that contain commas. Leave amount and multiplier empty for transfers and adjustments. Keep the separating commas.</p>
+      <p class="pf-muted" id="pf-evidence-help">Quote descriptions that contain commas. Leave amount and multiplier empty for account activity and keep the separating commas. Use posted or pending when shown by the issuer.</p>
       <button class="pf-button">Save reward evidence</button>
     </form>
   </details>
@@ -105,7 +106,7 @@
       </div>
       <label>Likely cause if totals differ<select name="cause">
         <option value="unexplained">Unexplained difference</option>
-        {% for code, label in cause_labels.items() %}{% if code != 'unexplained' %}<option value="{{ code }}">{{ label }}</option>{% endif %}{% endfor %}
+        {% for code, label in statement_causes.items() %}{% if code != 'unexplained' %}<option value="{{ code }}">{{ label }}</option>{% endif %}{% endfor %}
       </select></label>
       <button class="pf-button">Reconcile statement</button>
     </form>

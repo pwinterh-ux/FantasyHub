@@ -304,6 +304,7 @@ def test_chase_rewards_exact_fixture(rewards):
     assert rows[0] == {
         "activity_date": date(2026, 11, 27), "description": "Combine points", "merchant": "COMBINE POINTS",
         "kind": "transfer", "amount": None, "points": Decimal("-4852.00"), "multiplier": None, "unit": "points",
+        "posting_status": "posted",
     }
     comcast = [row for row in rows if row["merchant"] == "COMCAST XFINITY"]
     assert [row["points"] for row in comcast] == [Decimal("330.00")] * 3

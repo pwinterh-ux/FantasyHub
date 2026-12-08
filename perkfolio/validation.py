@@ -23,9 +23,14 @@ MAX_EVIDENCE_TEXT = 32_000
 MAX_EVIDENCE_ROWS = 100
 EVIDENCE_KINDS = {
     "purchase": "Purchase", "refund": "Refund reversal", "transfer": "Account transfer",
-    "adjustment": "Account adjustment",
+    "adjustment": "Account adjustment", "partner_transfer": "Outgoing partner transfer",
+    "redemption": "Redemption", "welcome_bonus": "Welcome bonus",
+    "promotion_bonus": "Promotional bonus", "unclassified": "Unclassified account activity",
 }
 REWARD_TRANSACTION_KINDS = frozenset({"purchase", "refund"})
+ACCOUNT_REWARD_KINDS = EVIDENCE_KINDS.keys() - REWARD_TRANSACTION_KINDS
+POSTING_STATUSES = {"unknown", "posted", "pending"}
+
 
 
 class InputError(ValueError):
@@ -91,7 +96,7 @@ def iso_date(value, label):
 
 
 def validate_reward_evidence(activity_date, description, kind, amount, points, multiplier, *,
-                             require_amount=False, unit="points"):
+                             require_amount=False, unit="points", posting_status="unknown"):
     activity_date = iso_date(activity_date, "activity date")
     description = clean_text(description, "Description", 255, airline_ticket=True)
     merchant = normalize_merchant(description)
@@ -100,7 +105,7 @@ def validate_reward_evidence(activity_date, description, kind, amount, points, m
     if merchant == "COMBINE POINTS":
         kind = "transfer"
     if kind not in EVIDENCE_KINDS:
-        raise InputError("Choose purchase, refund, transfer or adjustment.")
+        raise InputError("Choose a supported purchase, refund or account activity type.")
     amount = abs(decimal_input(amount, "purchase amount")) if amount else None
     points = decimal_input(points, f"observed {unit}")
     multiplier = decimal_input(multiplier, "reported multiplier", RATE) if multiplier else None
@@ -111,10 +116,14 @@ def validate_reward_evidence(activity_date, description, kind, amount, points, m
             raise InputError(f"Purchase {unit} must be positive and refund {unit} negative, or zero.")
     elif amount is not None or multiplier is not None:
         raise InputError("Leave amount and multiplier empty for account activity.")
+    if kind in {"partner_transfer", "redemption"} and points > 0:
+        raise InputError(f"Redemption {unit} must be negative or zero.")
+    if posting_status not in POSTING_STATUSES:
+        raise InputError("Choose posted, pending or unknown activity status.")
     if multiplier is not None and not 0 <= multiplier <= 100:
         raise InputError("The reported multiplier must be between 0 and 100.")
     return dict(activity_date=activity_date, description=description, merchant=merchant, kind=kind,
-                amount=amount, points=points, multiplier=multiplier)
+                amount=amount, points=points, multiplier=multiplier, posting_status=posting_status)
 
 
 def fingerprint(*values):

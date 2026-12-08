@@ -40,6 +40,14 @@
   <button class="pf-button" name="action" value="match">Confirm match</button>
 </form>
 {% endif %}
+{% if evidence.duplicate_review == "required" and not evidence.withdrawn_at %}
+<form class="pf-section pf-form-card pf-form" method="post">
+  {{ csrf(token) }}
+  <h2>Review identical account activity</h2>
+  <label>Reason this is a separate issuer occurrence<input name="reason" maxlength="255" required></label>
+  <button class="pf-button" name="action" value="confirm_occurrence">Confirm separate occurrence</button>
+</form>
+{% endif %}
 <form class="pf-section pf-form-card pf-form" method="post">
   {{ csrf(token) }}
   {% if evidence.withdrawn_at %}
