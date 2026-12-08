@@ -6,6 +6,7 @@ import re
 
 from flask import abort, current_app, flash, g, redirect, render_template, request, url_for
 from flask_login import current_user
+from itsdangerous import BadData, URLSafeTimedSerializer
 from sqlalchemy import exists, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload, selectinload
@@ -16,6 +17,7 @@ from models import User
 from services.csrf import csrf_token, protect_write
 from . import perkfolio_bp
 from .importers.chase import MAX_BYTES, parse_activity
+from .importers.chase_rewards import parse_rewards_text
 from .models import (
     CardProduct, CardRuleOverride, CardTransaction, Household, HouseholdCard, HouseholdMember, HouseholdUser,
     ImportBatch, ObservedReward, ProductVersion, ReconciliationCycle, RewardAccount, RewardCalculation, RewardMatch,
@@ -23,9 +25,18 @@ from .models import (
 )
 from .services import imports, reconciliation
 from .services.reward_engine import CATEGORIES, COMMON_RATES, recalculate
-from .validation import InputError, RATE, clean_text, decimal_input, iso_date, normalize_merchant
+from .validation import (
+    EVIDENCE_KINDS, MAX_EVIDENCE_ROWS, MAX_EVIDENCE_TEXT, RATE, REWARD_TRANSACTION_KINDS,
+    InputError, clean_text, decimal_input, iso_date, normalize_merchant, validate_reward_evidence,
+)
 
 CSRF_KEY = "perkfolio_csrf"
+REWARD_PREVIEW_FIELDS = ("activity_date", "description", "kind", "amount", "points", "multiplier")
+REWARD_PREVIEW_MAX_AGE = 15 * 60
+ACTIVITY_KINDS = {
+    "rewards": "Rewards activity — purchases and refunds", "purchase": "Purchases", "refund": "Refunds/returns",
+    "payment": "Payments", "fee": "Fees", "all": "All activity",
+}
 
 
 @perkfolio_bp.before_request
@@ -50,7 +61,8 @@ def private_response(response):
 @perkfolio_bp.context_processor
 def template_context():
     return {"token": csrf_token(CSRF_KEY), "status_labels": reconciliation.STATUS_LABELS,
-            "match_labels": reconciliation.MATCH_LABELS, "cause_labels": reconciliation.REVIEW_CAUSES}
+            "match_labels": reconciliation.MATCH_LABELS, "cause_labels": reconciliation.REVIEW_CAUSES,
+            "reward_transaction_kinds": REWARD_TRANSACTION_KINDS}
 
 
 @perkfolio_bp.app_template_filter("perkfolio_number")
@@ -164,25 +176,31 @@ def index():
     cycles = {cycle.closing_on: cycle for cycle in ReconciliationCycle.query.filter_by(card_id=card.id)}
     reviews = reconciliation.active_reviews(card.id)
     statuses = {row.id: reconciliation.transaction_status(row, cycles, reviews) for row in transactions}
-    purchases = [row for row in transactions if row.kind == "purchase"]
-    compared = [row for row in purchases if row.match]
+    rewards = [row for row in transactions if row.kind in REWARD_TRANSACTION_KINDS]
+    compared = [row for row in rewards if row.match]
     observed = sum((row.match.evidence.points for row in compared), Decimal("0")) if compared else None
     variance = observed - sum(row.calculation.total for row in compared) if compared else None
 
     status_filter = request.args.get("status", "")
     if status_filter and status_filter not in reconciliation.STATUS_LABELS:
         abort(400)
-    filtered = [row for row in transactions if not status_filter or statuses[row.id] == status_filter]
+    kind_filter = request.args.get("kind", "rewards")
+    if kind_filter not in ACTIVITY_KINDS:
+        abort(400)
+    by_kind = (rewards if kind_filter == "rewards" else transactions if kind_filter == "all"
+               else [row for row in transactions if row.kind == kind_filter])
+    filtered = [row for row in by_kind if not status_filter or statuses[row.id] == status_filter]
     page = request.args.get("page", 1, type=int)
     if page < 1 or page > max(1, (len(filtered) + 39) // 40):
         abort(404)
     return render_template(
         "perkfolio/activity.html", households=households, household=household, cards=cards, card=card, batches=batches,
         transactions=filtered[(page - 1) * 40:page * 40], statuses=statuses, page=page, next_page=page * 40 < len(filtered),
-        status_filter=status_filter, status_counts=Counter(statuses.values()), purchase_count=len(purchases),
-        expected=sum((row.calculation.total for row in purchases), Decimal("0")), observed=observed,
-        variance=variance, confirmed_count=sum(statuses[row.id] == "transaction_confirmed" for row in purchases),
-        review_count=len(reviews),
+        status_filter=status_filter, status_counts=Counter(statuses[row.id] for row in by_kind),
+        kind_filter=kind_filter, activity_kinds=ACTIVITY_KINDS, has_activity=bool(transactions),
+        rewards_count=len(rewards), expected=sum((row.calculation.total for row in rewards), Decimal("0")),
+        observed=observed, variance=variance,
+        confirmed_count=sum(statuses[row.id] == "transaction_confirmed" for row in rewards), review_count=len(reviews),
     )
 
 
@@ -359,16 +377,55 @@ def _show_preview(card, batch, candidates, error=None):
                            counts=Counter(row["kind"] for row in batch.preview))
 
 
+def _reward_preview_serializer(card_id):
+    return URLSafeTimedSerializer(current_app.secret_key, salt=f"perkfolio.chase-rewards:{g.perkfolio_actor}:{card_id}")
+
+
+@perkfolio_bp.post("/cards/<int:card_id>/reconcile/preview")
+def preview_rewards(card_id):
+    card = _card(card_id)
+    try:
+        rows = parse_rewards_text(request.form.get("rewards_text", ""))
+    except InputError as error:
+        return _show_reconcile(card, paste_error=str(error)), 400
+    fields = [[str(row[key]) if row[key] is not None else "" for key in REWARD_PREVIEW_FIELDS] for row in rows]
+    return render_template(
+        "perkfolio/rewards_preview.html", card=card, rows=reconciliation.preview_evidence(card, rows, _tolerance()),
+        preview_token=_reward_preview_serializer(card.id).dumps(fields), evidence_kinds=EVIDENCE_KINDS,
+    )
+
+
+def _confirm_rewards(card):
+    try:
+        fields = _reward_preview_serializer(card.id).loads(_field("preview_token"), max_age=REWARD_PREVIEW_MAX_AGE)
+    except BadData:
+        raise InputError("Preview the Chase rewards activity again before importing.") from None
+    if not 1 <= len(fields) <= MAX_EVIDENCE_ROWS:
+        raise InputError("Preview the Chase rewards activity again before importing.")
+    rows = [validate_reward_evidence(*row, require_amount=True) for row in fields]
+    added = reconciliation.add_evidence(card, g.perkfolio_actor, rows, source="chase_rewards_text")
+    matches = reconciliation.reconcile_matches(card, _tolerance())
+    matched = sum(matches[entry].transaction is not None for entry in added if entry in matches)
+    account_activity = sum(entry.kind not in REWARD_TRANSACTION_KINDS for entry in added)
+    unmatched = len(added) - matched - account_activity
+    duplicate = len(rows) - len(added)
+    message = (f"Added {len(added)} · {duplicate} duplicate · {matched} matched · "
+               f"{unmatched} unmatched · {account_activity} account activity")
+    return _save(message, url_for("perkfolio.reconcile", card_id=card.id, _anchor="matches"))
+
+
 @perkfolio_bp.route("/cards/<int:card_id>/reconcile", methods=["GET", "POST"])
 def reconcile(card_id):
     card = _card(card_id, write=request.method == "POST")
     if request.method == "POST":
         action = _field("action")
-        if action == "evidence":
+        if action == "confirm_rewards":
+            return _confirm_rewards(card)
+        elif action == "evidence":
             added = reconciliation.add_evidence(card, g.perkfolio_actor,
                                                 reconciliation.parse_evidence(request.form.get("evidence", "")))
             reconciliation.reconcile_matches(card, _tolerance())
-            message = f"Saved {added} evidence rows."
+            message = f"Saved {len(added)} evidence rows."
         elif action == "statement":
             observed = {}
             for key, label in reconciliation.BUCKETS.items():
@@ -388,6 +445,10 @@ def reconcile(card_id):
             abort(400)
         return _save(message, url_for("perkfolio.reconcile", card_id=card.id))
 
+    return _show_reconcile(card)
+
+
+def _show_reconcile(card, paste_error=None):
     evidence = ObservedReward.query.filter_by(card_id=card.id).options(
         joinedload(ObservedReward.match).joinedload(RewardMatch.transaction).joinedload(CardTransaction.calculation),
     ).order_by(ObservedReward.activity_date.desc(), ObservedReward.id.desc()).all()
@@ -398,15 +459,15 @@ def reconcile(card_id):
     prefill = {bucket.kind: bucket.observed for bucket in selected.buckets} if selected else {}
     return render_template("perkfolio/reconcile.html", card=card, evidence=evidence,
                            reviews=reconciliation.active_reviews(card.id), cycles=cycles, selected=selected, prefill=prefill,
-                           statement_buckets=reconciliation.BUCKETS, evidence_kinds=reconciliation.EVIDENCE_KINDS,
-                           default_tolerance=_tolerance())
+                           statement_buckets=reconciliation.BUCKETS, evidence_kinds=EVIDENCE_KINDS,
+                           default_tolerance=_tolerance(), paste_error=paste_error, max_evidence_text=MAX_EVIDENCE_TEXT)
 
 
 @perkfolio_bp.route("/cards/<int:card_id>/evidence/<int:evidence_id>/match", methods=["GET", "POST"])
 def match(card_id, evidence_id):
     card = _card(card_id, write=request.method == "POST")
     evidence = ObservedReward.query.filter_by(card_id=card.id, id=evidence_id).first_or_404()
-    transaction_evidence = evidence.kind in {"purchase", "refund"}
+    transaction_evidence = evidence.kind in REWARD_TRANSACTION_KINDS
     if request.method == "POST":
         action = _field("action")
         if action == "withdraw" and not evidence.withdrawn_at:
@@ -438,7 +499,7 @@ def match(card_id, evidence_id):
 def recalculate_transaction(card_id, transaction_id):
     card = _card(card_id, write=True)
     transaction = CardTransaction.query.filter_by(id=transaction_id, card_id=card.id).first_or_404()
-    if transaction.kind not in {"purchase", "refund"}:
+    if transaction.kind not in REWARD_TRANSACTION_KINDS:
         abort(404)
     recalculate(card, transaction, g.perkfolio_actor)
     reconciliation.reconcile_matches(card, _tolerance())

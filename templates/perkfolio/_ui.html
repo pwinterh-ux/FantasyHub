@@ -7,7 +7,7 @@
 {% macro card_nav(card, current) %}
 <nav class="pf-tabs" aria-label="Perkfolio">
   <a href="{{ url_for('perkfolio.index', household=card.household_id, card=card.id) }}"{% if current == 'activity' %} aria-current="page"{% endif %}>Activity</a>
-  <a href="{{ url_for('perkfolio.reconcile', card_id=card.id) }}"{% if current == 'reconcile' %} aria-current="page"{% endif %}>Reconciliation</a>
+  <a href="{{ url_for('perkfolio.reconcile', card_id=card.id) }}"{% if current == 'reconcile' %} aria-current="page"{% endif %}>Match rewards</a>
   <a href="{{ url_for('perkfolio.card_rules', card_id=card.id) }}"{% if current == 'rules' %} aria-current="page"{% endif %}>Card rules</a>
 </nav>
 {% endmacro %}

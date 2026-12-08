@@ -1,0 +1,61 @@
+{% extends "perkfolio/layout.html" %}
+{% from "perkfolio/_ui.html" import csrf, page_header %}
+{% block pf_title %}Preview reward matches{% endblock %}
+{% block panel %}
+{{ page_header(card, 'Preview reward matches', 'reconcile') }}
+<section class="pf-section">
+  <div class="pf-section-header">
+    <div><h2>Chase rewards activity</h2><p>{{ rows|length }} entries. Matches are checked again when you import.</p></div>
+  </div>
+  <div class="pf-scroll" tabindex="0" role="region" aria-label="Proposed reward matches">
+    <table class="pf-table">
+      <thead>
+        <tr>
+          <th scope="col">Chase activity</th><th scope="col">Type</th><th scope="col">Amount</th>
+          <th scope="col">Observed points</th><th scope="col">Proposed transaction</th>
+          <th scope="col">Expected points</th><th scope="col">Variance</th><th scope="col">Result</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row, duplicate, decision in rows %}
+        {% set txn = decision.transaction if decision else none %}
+        <tr>
+          <th scope="row">{{ row.description }}<small>{{ row.activity_date }}</small></th>
+          <td>{{ evidence_kinds[row.kind] }}</td>
+          <td class="pf-number">{{ ('$' ~ (row.amount|perkfolio_number)) if row.amount is not none else '—' }}</td>
+          <td class="pf-number">{{ row.points|perkfolio_number }}
+            {% if row.multiplier is not none %}<small>{{ row.multiplier|perkfolio_rate }}× reported</small>{% endif %}
+          </td>
+          <td>{% if txn %}
+            {{ txn.description }}<small>#{{ txn.id }} · {{ txn.transaction_date }} transacted</small>
+            <small>{{ txn.post_date }} posted</small>
+          {% else %}—{% endif %}</td>
+          <td class="pf-number">{{ (txn.calculation.total if txn else none)|perkfolio_number }}
+            {% if txn %}<small>{{ txn.calculation.multiplier|perkfolio_rate }}× calculated</small>{% endif %}
+          </td>
+          <td class="pf-number">{{ (row.points - txn.calculation.total if txn else none)|perkfolio_number }}</td>
+          <td>
+            {% if duplicate %}Duplicate already imported
+            {% elif decision is none %}Account activity
+            {% elif txn %}
+              {{ match_labels[decision.method] }}
+              {% if decision.issue %}
+              <small class="pf-warning">{{ cause_labels.missing_rule if decision.issue[0] == 'missing_rule' else 'Expected-points difference' }}</small>
+              {% endif %}
+            {% else %}
+              <span class="pf-warning">{{ 'Ambiguous match' if decision.issue[0] == 'ambiguous_match' else 'No transaction found' }}</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <form method="post" class="pf-actions pf-section-footer" action="{{ url_for('perkfolio.reconcile', card_id=card.id) }}">
+    {{ csrf(token) }}
+    <input type="hidden" name="preview_token" value="{{ preview_token }}">
+    <button class="pf-button" name="action" value="confirm_rewards">Import and match rewards</button>
+    <a class="pf-button pf-secondary" href="{{ url_for('perkfolio.reconcile', card_id=card.id) }}">Discard preview</a>
+  </form>
+</section>
+{% endblock %}
