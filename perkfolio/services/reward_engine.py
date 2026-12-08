@@ -4,7 +4,9 @@ from decimal import Decimal, ROUND_HALF_UP
 from sqlalchemy import or_
 
 from app import db
-from ..models import CardRuleOverride, ProductVersion, RewardCalculation, RewardComponent
+from ..models import (
+    CardEarningRule, CardRuleOverride, ProductVersion, RewardCalculation, RewardCalculationAudit, RewardComponent, utcnow,
+)
 from ..validation import MONEY
 
 CATEGORIES = {
@@ -61,7 +63,21 @@ def _classify(transaction, version):
     return (category, "issuer_category") if category else ("all", "base_fallback")
 
 
-def calculate(card, transaction):
+def rule_matches(scope, selector, transaction, category):
+    if scope == "category":
+        return category == selector
+    if scope == "promotion":
+        return _prefix(transaction.merchant, selector)
+    return transaction.merchant == selector
+
+
+def applicable_card_rules(card, transaction, category):
+    return [rule for rule in CardEarningRule.query.filter_by(card_id=card.id, disabled_at=None).filter(
+        *_effective(CardEarningRule, transaction.transaction_date)).order_by(CardEarningRule.id)
+            if rule_matches(rule.scope, rule.selector, transaction, category)]
+
+
+def calculate(card, transaction, *, preview_rule=None, omit_rule_id=None):
     on_date = transaction.transaction_date
     version = ProductVersion.query.filter_by(product_id=card.product_id).filter(
         *_effective(ProductVersion, on_date)).order_by(ProductVersion.effective_from.desc()).first()
@@ -86,6 +102,13 @@ def calculate(card, transaction):
     )
     if not eligible or not version:
         return result
+    selected = [rule for rule in applicable_card_rules(card, transaction, category) if rule.id != omit_rule_id]
+    if preview_rule and rule_matches(preview_rule.scope, preview_rule.selector, transaction, category):
+        selected.append(preview_rule)
+    approved = selected[0] if len(selected) == 1 and not override else None
+    if approved and approved.category:
+        category = approved.category
+        result.category, result.classification_source = CATEGORIES[category], "household_classification"
     basis = -transaction.original_amount
     for rule in version.rules:
         if ((rule.category and rule.category != category)
@@ -99,6 +122,20 @@ def calculate(card, transaction):
         if rule.effective_through and on_date > rule.effective_through:
             continue
         _add_component(result, basis, rule.component, rule.label, rule.multiplier, rule.id)
+    if approved and approved.mode == "total":
+        result.components = [component for component in result.components if component.bucket == "base"]
+        result.total = sum((component.points for component in result.components), ZERO)
+        result.multiplier = sum((component.multiplier for component in result.components), ZERO)
+        bucket = "category" if approved.scope == "category" else "other"
+        _add_component(result, basis, bucket, f"Approved card rate (proposal {approved.proposal_id})",
+                       approved.multiplier - result.multiplier)
+        result.confidence = "calculated"
+    elif approved and approved.mode == "bonus":
+        # An issuer promotion for the same purchase takes precedence over a household bonus.
+        if not any(component.bucket == "other" for component in result.components):
+            _add_component(result, basis, "other", f"Approved card promotion (proposal {approved.proposal_id})",
+                           approved.multiplier)
+            result.confidence = "calculated"
     if override:
         _add_component(result, basis, "other", "Household rate override", override.total_multiplier - result.multiplier)
     if not any(component.bucket == "base" for component in result.components) and not override:
@@ -106,14 +143,35 @@ def calculate(card, transaction):
     return result
 
 
-def recalculate(card, transaction, actor_id):
+def calculation_snapshot(calculation):
+    return {
+        "total": format(calculation.total, ".2f"), "multiplier": format(calculation.multiplier, ".4f"),
+        "program_id": calculation.program_id, "version_id": calculation.version.id if calculation.version else None,
+        "override_id": calculation.override_id,
+        "category": calculation.category, "classification_source": calculation.classification_source,
+        "confidence": calculation.confidence,
+        "components": [{"rule_id": row.rule_id, "bucket": row.bucket, "label": row.label,
+                        "multiplier": format(row.multiplier, ".4f"), "points": format(row.points, ".2f")}
+                       for row in calculation.components],
+    }
+
+
+def recalculate(card, transaction, actor_id, *, proposal_id=None, action="recalculate"):
     updated = calculate(card, transaction)
-    updated.recalculated_by = actor_id
-    # The previous calculation and its components are replaced only on an explicit request.
-    transaction.calculation = None
-    db.session.flush()
-    transaction.calculation = updated
-    db.session.flush()
+    prior = calculation_snapshot(transaction.calculation)
+    proposed = calculation_snapshot(updated)
+    if prior == proposed:
+        return False
+    current = transaction.calculation
+    for name in ("program_id", "version", "override_id", "category", "classification_source",
+                 "confidence", "total", "multiplier"):
+        setattr(current, name, getattr(updated, name))
+    current.components = updated.components[:]
+    current.recalculated_by = actor_id
+    current.calculated_at = utcnow()
+    db.session.add(RewardCalculationAudit(transaction_id=transaction.id, proposal_id=proposal_id,
+                                         actor_id=actor_id, action=action, before=prior, after=proposed))
+    return True
 
 
 def _add_component(result, basis, bucket, label, multiplier, rule_id=None):

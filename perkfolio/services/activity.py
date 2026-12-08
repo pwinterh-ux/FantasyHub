@@ -9,14 +9,13 @@ from ..models import (
     CardTransaction, HouseholdCard, ObservedReward, ReconciliationCycle, ReviewItem, RewardCalculation, RewardMatch,
     RewardProgram,
 )
-from ..validation import REWARD_TRANSACTION_KINDS
+from ..validation import ACCOUNT_REWARD_KINDS, REWARD_TRANSACTION_KINDS
 from . import reconciliation
 
 ACTIVITY_KINDS = {
     "rewards": "Rewards activity — purchases and refunds", "purchase": "Purchases", "refund": "Refunds/returns",
     "payment": "Payments", "fee": "Fees", "account": "Reward transfers and adjustments", "all": "All activity",
 }
-ACCOUNT_KINDS = {"transfer", "adjustment"}
 STATUS_LABELS = {**reconciliation.STATUS_LABELS, "account_activity": "Account activity"}
 
 
@@ -26,6 +25,7 @@ class ProgramSummary:
     expected: Decimal = Decimal("0")
     observed: Decimal | None = None
     variance: Decimal | None = None
+    pending_observed: Decimal | None = None
     confirmed: int = 0
     review_count: int = 0
     rewards_count: int = 0
@@ -76,6 +76,8 @@ def household_activity(cards, kind, status):
             summary.confirmed += txn_status == "transaction_confirmed"
             if txn.match:
                 observed = txn.match.evidence.points
+                if txn.match.evidence.posting_status == "pending":
+                    summary.pending_observed = (summary.pending_observed or Decimal("0")) + observed
                 summary.observed = (summary.observed or Decimal("0")) + observed
                 summary.variance = (summary.variance or Decimal("0")) + observed - txn.calculation.total
         if (kind in {"all", txn.kind} or (kind == "rewards" and eligible)) and (not status or status == txn_status):
@@ -84,7 +86,7 @@ def household_activity(cards, kind, status):
     if kind in {"account", "all"} and status in {"", "account_activity"}:
         account_activity = ObservedReward.query.filter(
             ObservedReward.card_id.in_(by_card),
-            ObservedReward.kind.in_(ACCOUNT_KINDS),
+            ObservedReward.kind.in_(ACCOUNT_REWARD_KINDS),
             ObservedReward.withdrawn_at.is_(None),
             ~ObservedReward.match.has(),
         )

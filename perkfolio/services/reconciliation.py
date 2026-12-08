@@ -3,7 +3,7 @@ import csv
 import io
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 from difflib import SequenceMatcher
 
@@ -12,10 +12,10 @@ from sqlalchemy.orm import joinedload, selectinload
 from app import db
 from ..models import (
     CardTransaction, ObservedReward, ReconciliationBucket, ReconciliationCycle, ReviewItem,
-    RewardCalculation, RewardMatch, utcnow,
+    RewardCalculation, RewardEvidenceDecision, RewardMatch, utcnow,
 )
-from ..validation import MAX_EVIDENCE_ROWS, MAX_EVIDENCE_TEXT, REWARD_TRANSACTION_KINDS
-from ..validation import InputError, canonical_merchant, fingerprint, validate_reward_evidence
+from ..validation import ACCOUNT_REWARD_KINDS, MAX_EVIDENCE_ROWS, MAX_EVIDENCE_TEXT, REWARD_TRANSACTION_KINDS
+from ..validation import InputError, canonical_merchant, clean_text, fingerprint, validate_reward_evidence
 from .imports import cycle_close
 
 POTENTIAL_DATE_WINDOW = 7
@@ -35,6 +35,8 @@ REVIEW_CAUSES = {
     "ambiguous_match": "Ambiguous exact match", "potential_match": "Potential transaction requires confirmation",
     "unexplained": "Unexplained difference",
     "missing_rule": "No applicable earning rule",
+    "ambiguous_activity": "Identical account activity needs review",
+    "unclassified_activity": "Unclassified account activity",
 }
 STATUS_LABELS = {
     "transaction_confirmed": "Transaction confirmed", "statement_reconciled": "Statement reconciled",
@@ -57,9 +59,11 @@ def parse_evidence(text, unit="points"):
             if not cells or not any(cell.strip() for cell in cells):
                 continue
             try:
-                if len(rows) >= MAX_EVIDENCE_ROWS or len(cells) != 6:
-                    raise InputError(f"Use six columns per row and enter up to {MAX_EVIDENCE_ROWS} rows.")
-                rows.append(validate_reward_evidence(*(cell.strip() for cell in cells), unit=unit))
+                if len(rows) >= MAX_EVIDENCE_ROWS or len(cells) not in {6, 7}:
+                    raise InputError(f"Use six columns plus optional posting status, up to {MAX_EVIDENCE_ROWS} rows.")
+                values = [cell.strip() for cell in cells]
+                status = values.pop() if len(values) == 7 else "unknown"
+                rows.append(validate_reward_evidence(*values, unit=unit, posting_status=status))
             except InputError as exc:
                 raise InputError(f"Evidence row {number}. {exc}") from None
     except csv.Error:
@@ -74,27 +78,109 @@ def _observed_rewards(card_id):
         joinedload(ObservedReward.match)).order_by(ObservedReward.id).all()
 
 
+def _evidence_key(row):
+    return fingerprint(*(str(row[field]) for field in ("activity_date", "merchant", "kind", "amount", "points",
+                                                       "multiplier")))
+
+
+@dataclass(frozen=True)
+class EvidenceImport:
+    entry: ObservedReward
+    row: dict
+    transition: bool
+    ambiguous: bool
+
+
 def _evidence_entries(existing, rows):
-    occurrences = Counter()
     by_key = {(row.fingerprint, row.occurrence): row for row in existing}
-    entries = []
+    counts = Counter()
+    keys = []
     for row in rows:
-        key = fingerprint(*(str(row[field]) for field in ("activity_date", "merchant", "kind", "amount", "points",
-                                                          "multiplier")))
-        occurrences[key] += 1
-        entry = by_key.get((key, occurrences[key]))
-        entries.append(entry if entry is not None else ObservedReward(fingerprint=key, occurrence=occurrences[key], **row))
+        key = _evidence_key(row)
+        status = row["posting_status"]
+        counts[key, status] += 1
+        keys.append((key, counts[key, status]))
+    posted = {(key, occurrence): row for (key, occurrence), row in zip(keys, rows, strict=True)
+              if row["posting_status"] == "posted"}
+    # Each status has its own occurrence count. A posted observation supersedes
+    # the same occurrence in the pending section of a single paste.
+    entries = []
+    planned = {}
+    for identity, row in zip(keys, rows, strict=True):
+        key, occurrence = identity
+        preferred = posted.get(identity, row)
+        existing_entry = by_key.get(identity)
+        transition = (existing_entry is not None and not existing_entry.withdrawn_at
+                      and existing_entry.posting_status != "posted" and preferred["posting_status"] == "posted")
+        ambiguous = (row["kind"] not in REWARD_TRANSACTION_KINDS
+                     and max(counts[key, status] for status in ("unknown", "pending", "posted")) > 1)
+        if identity not in planned:
+            planned[identity] = existing_entry or ObservedReward(fingerprint=key, occurrence=occurrence, **preferred)
+            entries.append(EvidenceImport(planned[identity], preferred, transition, ambiguous))
+        else:
+            entries.append(EvidenceImport(planned[identity], row, False, ambiguous))
     return entries
 
 
-def add_evidence(card, actor_id, rows, *, source="manual_issuer_evidence"):
-    added = [entry for entry in _evidence_entries(_observed_rewards(card.id), rows) if entry.id is None]
-    for entry in added:
-        entry.card_id, entry.reward_account_id = card.id, card.reward_account_id
-        entry.entered_by, entry.source = actor_id, source
-    db.session.add_all(added)
+def add_evidence(card, actor_id, rows, *, source="manual_issuer_evidence", distinct_indexes=()):
+    from .reward_accounts import account_for_card
+
+    account = account_for_card(card, lock=True)
+    added = []
+    seen = set()
+    existing = _observed_rewards(card.id)
+    proposed = _evidence_entries(existing, rows)
+    occurrences = Counter()
+    for entry in existing + [item.entry for item in proposed]:
+        occurrences[entry.fingerprint] = max(occurrences[entry.fingerprint], entry.occurrence)
+    for index, item in enumerate(proposed, 1):
+        entry = item.entry
+        if index in distinct_indexes:
+            if (entry.id is None or item.transition or entry.withdrawn_at or
+                    entry.kind in REWARD_TRANSACTION_KINDS):
+                raise InputError("Choose an existing account activity entry to import as distinct.")
+            occurrences[entry.fingerprint] += 1
+            entry.duplicate_review = "confirmed"
+            entry = ObservedReward(fingerprint=entry.fingerprint, occurrence=occurrences[entry.fingerprint],
+                                   duplicate_review="confirmed", **item.row)
+        if entry in seen:
+            continue
+        seen.add(entry)
+        if item.ambiguous and entry.duplicate_review != "confirmed":
+            entry.duplicate_review = "required"
+        if entry.id is None:
+            entry.card_id, entry.reward_account_id = card.id, account.id
+            entry.entered_by, entry.source = actor_id, source
+            db.session.add(entry)
+            added.append(entry)
+        elif item.transition:
+            entry.posting_status = "posted"
     db.session.flush()
     return added
+
+
+def review_account_evidence(evidence, actor_id, *, kind=None, confirm_occurrence=False, notes=None):
+    if evidence.kind not in ACCOUNT_REWARD_KINDS or evidence.withdrawn_at:
+        raise InputError("Choose active account-level evidence.")
+    before = {"kind": evidence.kind, "duplicate_review": evidence.duplicate_review}
+    if kind is not None:
+        if evidence.kind != "unclassified" or kind not in ACCOUNT_REWARD_KINDS - {"unclassified"}:
+            raise InputError("Choose a supported classification for unclassified account activity.")
+        if kind in {"redemption", "partner_transfer"} and evidence.points > ZERO:
+            raise InputError("An outbound redemption requires a negative or zero issuer amount.")
+        evidence.kind = kind
+    if confirm_occurrence:
+        equivalent = ObservedReward.query.filter(
+            ObservedReward.id != evidence.id, ObservedReward.reward_account_id == evidence.reward_account_id,
+            ObservedReward.fingerprint == evidence.fingerprint, ObservedReward.withdrawn_at.is_(None),
+        ).first()
+        if evidence.duplicate_review != "required" and equivalent is None:
+            raise InputError("Choose an account activity occurrence awaiting duplicate review.")
+        evidence.duplicate_review = "confirmed"
+    after = {"kind": evidence.kind, "duplicate_review": evidence.duplicate_review}
+    if before != after:
+        db.session.add(RewardEvidenceDecision(evidence_id=evidence.id, actor_id=actor_id, before=before, after=after,
+                                              notes=clean_text(notes, "Review notes", 255, airline_ticket=True)))
 
 
 def _match_details(evidence, transaction, method, actor_id=None, reason=None):
@@ -195,6 +281,8 @@ _MISSING_RULE = ("missing_rule", "No effective base rule covers this transaction
 
 
 def _comparison_issue(evidence, transaction, tolerance):
+    if evidence.posting_status == "pending":
+        return None
     if transaction.calculation.confidence == "needs_review":
         return _MISSING_RULE
     if abs(evidence.points - transaction.calculation.total) > tolerance:
@@ -299,17 +387,41 @@ def _plan_matches(observed, transactions, tolerance, defer_ids=()):
 def preview_evidence(card, rows, tolerance):
     observed = _observed_rewards(card.id)
     entries = _evidence_entries(observed, rows)
-    new = [entry for entry in entries if entry.id is None]
-    for entry in new:
-        entry.card_id = card.id
-    decisions = _plan_matches(observed + new, _transactions(card.id), tolerance)
-    return [(row, entry.id is not None, decisions.get(entry) if entry.id is None else None)
-            for row, entry in zip(rows, entries, strict=True)]
+    stored_counts = Counter(entry.fingerprint for entry in observed)
+    affected = {}
+    seen = set()
+    proposed = []
+    for item in entries:
+        entry, row = item.entry, item.row
+        duplicate = entry.id is not None or entry in seen
+        transition = item.transition and entry not in seen
+        if not duplicate:
+            entry.card_id = card.id
+            affected[entry] = entry
+        elif transition and not entry.match:
+            affected[entry] = ObservedReward(
+                id=entry.id, card_id=card.id, **row,
+                requires_manual_match=entry.requires_manual_match,
+            )
+        distinct = (duplicate and entry.id is not None and not transition and not entry.withdrawn_at
+                    and entry.kind not in REWARD_TRANSACTION_KINDS
+                    and row["posting_status"] == entry.posting_status)
+        proposed.append((dict(row, duplicate_warning=item.ambiguous, transition=transition, existing_id=entry.id,
+                              allow_distinct=distinct, occurrence_count=stored_counts[entry.fingerprint]), duplicate,
+                         affected.get(entry) if not duplicate or transition else None))
+        seen.add(entry)
+    decisions = _plan_matches([affected.get(entry, entry) for entry in observed]
+                              + [entry for entry in affected if entry.id is None],
+                              _transactions(card.id), tolerance)
+    return [(row, duplicate, decisions.get(entry)) for row, duplicate, entry in proposed]
 
 
-def reconcile_matches(card, tolerance, *, defer_ids=()):
+def reconcile_matches(card, tolerance, *, defer_ids=(), assign=True):
     transactions = _transactions(card.id)
-    decisions = _plan_matches(_observed_rewards(card.id), transactions, tolerance, defer_ids)
+    observed = _observed_rewards(card.id)
+    if not assign:
+        defer_ids = {row.id for row in observed if not row.match}
+    decisions = _plan_matches(observed, transactions, tolerance, defer_ids)
     reviews = {f"match:rule:{transaction.id}": _MISSING_RULE for transaction in transactions
                if transaction.calculation.confidence == "needs_review"}
     for evidence, decision in decisions.items():
@@ -323,6 +435,17 @@ def reconcile_matches(card, tolerance, *, defer_ids=()):
             if decision.transaction and decision.issue != _MISSING_RULE:
                 reviews[f"match:txn:{decision.transaction.id}"] = decision.issue
     _save_reviews(card.id, reviews, "match:")
+    account_reviews = {}
+    for row in observed:
+        if row.withdrawn_at:
+            continue
+        if row.duplicate_review == "required":
+            account_reviews[f"account:duplicate:{row.id}"] = (
+                "ambiguous_activity", "Identical issuer rows were retained. Verify each occurrence.")
+        if row.kind == "unclassified":
+            account_reviews[f"account:classification:{row.id}"] = (
+                "unclassified_activity", "Verify the issuer activity classification.")
+    _save_reviews(card.id, account_reviews, "account:")
     return decisions
 
 
@@ -391,3 +514,88 @@ def _compare_cycle(card, cycle, observed, cause):
             issues[prefix + kind] = (cause, f"{label} differ from the statement beyond tolerance.")
     cycle.status = "needs_review" if issues else "statement_reconciled"
     _save_reviews(card.id, issues, prefix)
+
+
+@dataclass(frozen=True)
+class StatementValidation:
+    start: date
+    end: date
+    closing_on: date | None
+    expected: Decimal
+    matched_expected: Decimal
+    matched_observed: Decimal
+    unmatched_observed: Decimal
+    account_activity: dict[str, Decimal]
+    issuer_earnings: Decimal | None
+    matched_count: int
+    unmatched_count: int
+    unmatched_evidence_ids: tuple[int, ...]
+    pending_evidence_ids: tuple[int, ...]
+    unknown_status_ids: tuple[int, ...]
+    coverage_gaps: tuple[tuple[date, date], ...]
+    transaction_import_dates: tuple[date, date] | None
+    matched_variance: Decimal
+    unaccounted_earnings: Decimal | None
+
+
+def validate_statement(card, *, start=None, end=None, closing_on=None):
+    """Compare statement close assignments or an arbitrary inclusive posted-date range."""
+    from .reward_accounts import account_for_card, coverage_gaps, movement_kind
+
+    issuer = None
+    transactions = CardTransaction.query.filter_by(card_id=card.id).options(joinedload(CardTransaction.calculation))
+    if closing_on is not None:
+        cycle = ReconciliationCycle.query.filter_by(card_id=card.id, closing_on=closing_on).first()
+        current = transactions.filter_by(cycle_close=closing_on)
+        if not cycle and current.first() is None and cycle_close(closing_on, card.closing_day) != closing_on:
+            raise InputError("Choose a date that is a statement close for this card.")
+        if cycle:
+            issuer = next((bucket.observed for bucket in cycle.buckets if bucket.kind == "total"), None)
+        previous_month = closing_on.replace(day=1) - timedelta(days=1)
+        prior_closes = {row[0] for row in transactions.with_entities(CardTransaction.cycle_close).filter(
+            CardTransaction.cycle_close.between(previous_month.replace(day=1), previous_month)).distinct()}
+        prior_closes.update(row[0] for row in ReconciliationCycle.query.with_entities(ReconciliationCycle.closing_on)
+                            .filter_by(card_id=card.id).filter(
+                                ReconciliationCycle.closing_on.between(previous_month.replace(day=1), previous_month)))
+        inferred = previous_month.replace(day=min(previous_month.day, closing_on.day))
+        start, end = (max(prior_closes) if prior_closes else inferred) + timedelta(days=1), closing_on
+        transactions = current
+    else:
+        if start is None or end is None or start > end:
+            raise InputError("Choose a valid statement validation date range.")
+        transactions = transactions.filter(CardTransaction.post_date.between(start, end))
+
+    all_transactions = transactions.order_by(CardTransaction.id).all()
+    eligible = {txn.id: txn for txn in all_transactions if txn.kind in REWARD_TRANSACTION_KINDS}
+    observed = ObservedReward.query.outerjoin(RewardMatch, RewardMatch.evidence_id == ObservedReward.id).filter(
+        ObservedReward.card_id == card.id, ObservedReward.withdrawn_at.is_(None),
+        db.or_(RewardMatch.transaction_id.in_(eligible),
+               db.and_(RewardMatch.id.is_(None), ObservedReward.activity_date.between(start, end))),
+    ).options(joinedload(ObservedReward.match)).order_by(ObservedReward.id)
+    matched_expected = matched_observed = unmatched_observed = ZERO
+    matched_ids, unmatched_evidence, pending_ids, unknown_ids = [], [], [], []
+    account_activity = defaultdict(lambda: ZERO)
+    for row in observed:
+        if row.posting_status == "pending":
+            pending_ids.append(row.id)
+            continue
+        if row.posting_status == "unknown":
+            unknown_ids.append(row.id)
+        if row.kind not in REWARD_TRANSACTION_KINDS:
+            account_activity[movement_kind(row)] += row.points
+        elif row.match:
+            matched_ids.append(row.match.transaction_id)
+            matched_expected += eligible[row.match.transaction_id].calculation.total
+            matched_observed += row.points
+        else:
+            unmatched_evidence.append(row.id)
+            unmatched_observed += row.points
+    post_dates = [txn.post_date for txn in all_transactions]
+    return StatementValidation(
+        start, end, closing_on, sum((txn.calculation.total for txn in eligible.values()), ZERO),
+        matched_expected, matched_observed, unmatched_observed, dict(account_activity), issuer,
+        len(matched_ids), len(eligible) - len(matched_ids), tuple(unmatched_evidence), tuple(pending_ids),
+        tuple(unknown_ids), coverage_gaps(account_for_card(card), start, end, "posted"),
+        (min(post_dates), max(post_dates)) if post_dates else None, matched_observed - matched_expected,
+        issuer - matched_observed - unmatched_observed if issuer is not None else None,
+    )

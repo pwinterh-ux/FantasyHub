@@ -1,5 +1,7 @@
 # Perkfolio Phase 1.2.1
 
+See [Rewards accounting and staging migration](perkfolio-rewards-accounting.md) for the backend contracts, new migration, and validation checklist.
+
 Perkfolio is a Flask blueprint at `/perkfolio`. It uses the RosterDash sign-in and authorizes every request through its own household memberships. A household member can own cards without a login. Use **Household settings → Shared access** to grant an existing RosterDash login access to the household.
 
 ## Supported products

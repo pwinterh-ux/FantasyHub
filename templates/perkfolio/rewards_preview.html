@@ -21,7 +21,7 @@
         {% for row, duplicate, decision in rows %}
         {% set txn = decision.transaction if decision else none %}
         <tr>
-          <th scope="row">{{ row.description }}<small>{{ row.activity_date }}</small></th>
+          <th scope="row">{{ row.description }}<small>{{ row.activity_date }}{% if row.posting_status != "unknown" %} · {{ row.posting_status|title }}{% endif %}</small></th>
           <td>{{ evidence_kinds[row.kind] }}</td>
           <td class="pf-number">{{ ('$' ~ (row.amount|perkfolio_number)) if row.amount is not none else '—' }}</td>
           <td class="pf-number">{{ row.points|perkfolio_number }}
@@ -36,7 +36,7 @@
           </td>
           <td class="pf-number">{{ (row.points - txn.calculation.total if txn else none)|perkfolio_number }}</td>
           <td>
-            {% if duplicate %}Duplicate evidence<small>Duplicate already imported</small>
+            {% if duplicate and not row.transition %}Duplicate evidence<small>Duplicate already imported</small>
             {% elif decision is none %}Account activity
             {% elif txn %}
               <span class="pf-status pf-status--transaction_confirmed">Exact match</span>
@@ -50,6 +50,8 @@
             {% else %}
               <span class="pf-status pf-status--calculated_only">No match found</span>
             {% endif %}
+            {% if row.transition %}<small>Updates existing evidence to posted</small>{% endif %}
+            {% if row.duplicate_warning %}<small class="pf-warning">Identical account activity · Review occurrences</small>{% endif %}
           </td>
         </tr>
         {% endfor %}
@@ -60,6 +62,12 @@
     {{ csrf(token) }}
     <input type="hidden" name="preview_token" value="{{ preview_token }}">
     {% for row, duplicate, decision in rows %}
+      {% if row.allow_distinct %}
+        <label class="pf-match-option">
+          <input type="checkbox" name="distinct" value="{{ loop.index }}">
+          Import {{ row.description }} on {{ row.activity_date }} as a separate issuer activity occurrence
+        </label>
+      {% endif %}
       {% if decision and decision.alternatives %}
         {% set field = 'match_' ~ loop.index %}
         <fieldset class="pf-match-options" id="match-{{ loop.index }}">

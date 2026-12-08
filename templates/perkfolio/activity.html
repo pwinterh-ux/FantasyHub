@@ -71,7 +71,7 @@
   <h2 class="pf-program-label" id="summary-{{ summary.program.code }}">{{ summary.program.name }}</h2>
   <section class="pf-metrics" aria-labelledby="summary-{{ summary.program.code }}">
     <article><p>Expected {{ summary.program.unit }}</p><strong>{{ summary.expected|perkfolio_number }}</strong><small>{{ summary.rewards_count }} purchases and refunds</small></article>
-    <article><p>Issuer-reported {{ summary.program.unit }}</p><strong>{{ summary.observed|perkfolio_number }}</strong><small>{{ summary.confirmed }} confirmed</small></article>
+    <article><p>Issuer-reported {{ summary.program.unit }}</p><strong>{{ summary.observed|perkfolio_number }}</strong><small>{{ summary.confirmed }} confirmed</small>{% if summary.pending_observed is not none %}<small>{{ summary.pending_observed|perkfolio_number }} pending</small>{% endif %}</article>
     <article><p>Matched variance</p><strong>{{ summary.variance|perkfolio_number }}</strong><small>{{ summary.program.unit }} on matched purchases and refunds</small></article>
     <article><p>Open review items</p><strong>{{ summary.review_count }}</strong>{% if card %}<a href="{{ url_for('perkfolio.reconcile', card_id=card.id, _anchor='review') }}">Review evidence →</a>{% endif %}</article>
   </section>
@@ -92,7 +92,7 @@
             <th scope="row" role="rowheader">
               {% if entry.is_account %}
               <a class="pf-link" href="{{ url_for('perkfolio.match', card_id=entry.card.id, evidence_id=row.id) }}">{{ row.description|perkfolio_mask_ticket }}</a>
-              <small>{{ entry.date }} · {{ row.kind|capitalize }}</small>
+              <small>{{ entry.date }} · {{ evidence_kinds[row.kind] }}{% if row.posting_status != "unknown" %} · {{ row.posting_status|title }}{% endif %}</small>
               {% else %}
               {% set calc = row.calculation %}
               {% set match = row.match %}
