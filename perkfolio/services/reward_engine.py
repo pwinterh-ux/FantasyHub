@@ -1,4 +1,5 @@
 """Apply product versions and persist a component snapshot at import."""
+from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 
 from sqlalchemy import or_
@@ -51,16 +52,59 @@ def _prefix(merchant, prefix):
     return merchant == prefix or merchant.startswith(prefix + " ")
 
 
-def _classify(transaction, version):
+def _classify_merchant(merchant, issuer_category, categories):
     # Preserve broad travel classification for products without a dedicated merchant rule.
-    categories = {rule.category for rule in version.rules} if version else set()
     for prefix, category in MERCHANT_CATEGORIES.items():
-        if _prefix(transaction.merchant, prefix) and (category not in {"united", "peloton"} or category in categories):
+        if _prefix(merchant, prefix) and (category not in {"united", "peloton"} or category in categories):
             return category, "merchant_mapping"
-    category = ISSUER_CATEGORIES.get((transaction.issuer_category or "").casefold().strip())
+    category = ISSUER_CATEGORIES.get((issuer_category or "").casefold().strip())
     if category in {"hotels", "vacation_homes", "issuer_portal"} and category not in categories and "travel" in categories:
         category = "travel"
     return (category, "issuer_category") if category else ("all", "base_fallback")
+
+
+def _classify(transaction, version):
+    categories = {rule.category for rule in version.rules} if version else set()
+    return _classify_merchant(transaction.merchant, transaction.issuer_category, categories)
+
+
+def possible_categories(merchant, version, *, is_prefix=False):
+    """Classify every possible issuer category for a merchant selector."""
+    merchants = {merchant}
+    if is_prefix:
+        merchants.update(prefix for prefix in MERCHANT_CATEGORIES if _prefix(prefix, merchant))
+    categories = {rule.category for rule in version.rules}
+    return {_classify_merchant(name, issuer_category, categories)[0]
+            for name in merchants for issuer_category in (None, *ISSUER_CATEGORIES)}
+
+
+def _reward_start(card):
+    return max((start for start in (card.product_started_on, card.reward_enrolled_on) if start), default=date.min)
+
+
+def _product_versions(card, start, end):
+    return ProductVersion.query.filter(
+        ProductVersion.product_id == card.product_id, ProductVersion.effective_from <= end,
+        or_(ProductVersion.effective_through.is_(None), ProductVersion.effective_through >= start),
+    ).order_by(ProductVersion.effective_from.desc())
+
+
+def product_versions_in_range(card, start, end):
+    """Return the catalog versions calculate can select in an inclusive interval."""
+    start = max(start, _reward_start(card))
+    if start > end:
+        return set()
+    versions = _product_versions(card, start, end).all()
+    boundaries = {start}
+    for version in versions:
+        if version.effective_from > start:
+            boundaries.add(version.effective_from)
+        if version.effective_through and version.effective_through < end:
+            boundaries.add(version.effective_through + timedelta(days=1))
+    # A newer version can supersede an older one until the newer version ends.
+    return {next((version for version in versions
+                  if version.effective_from <= boundary <= (version.effective_through or date.max)), None)
+            for boundary in boundaries} - {None}
 
 
 def rule_matches(scope, selector, transaction, category):
@@ -79,10 +123,7 @@ def applicable_card_rules(card, transaction, category):
 
 def calculate(card, transaction, *, preview_rule=None, omit_rule_id=None):
     on_date = transaction.transaction_date
-    version = ProductVersion.query.filter_by(product_id=card.product_id).filter(
-        *_effective(ProductVersion, on_date)).order_by(ProductVersion.effective_from.desc()).first()
-    if any(start and on_date < start for start in (card.product_started_on, card.reward_enrolled_on)):
-        version = None
+    version = _product_versions(card, on_date, on_date).first() if on_date >= _reward_start(card) else None
     category, source = _classify(transaction, version)
     eligible = transaction.kind in {"purchase", "refund"}
     override = None
@@ -102,10 +143,14 @@ def calculate(card, transaction, *, preview_rule=None, omit_rule_id=None):
     )
     if not eligible or not version:
         return result
-    selected = [rule for rule in applicable_card_rules(card, transaction, category) if rule.id != omit_rule_id]
+    selected = [rule for rule in applicable_card_rules(card, transaction, category) if rule.id != omit_rule_id
+                and (preview_rule is None or rule.proposal_id != preview_rule.proposal_id)]
     if preview_rule and rule_matches(preview_rule.scope, preview_rule.selector, transaction, category):
         selected.append(preview_rule)
-    approved = selected[0] if len(selected) == 1 and not override else None
+    if len(selected) > 1 and not override:
+        result.confidence, result.classification_source = "needs_review", "card_rule_conflict"
+        return result
+    approved = selected[0] if selected and not override else None
     if approved and approved.category:
         category = approved.category
         result.category, result.classification_source = CATEGORIES[category], "household_classification"

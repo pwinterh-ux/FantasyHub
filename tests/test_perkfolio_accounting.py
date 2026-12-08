@@ -10,7 +10,7 @@ from sqlalchemy.schema import CreateTable
 from app import db
 from perkfolio.models import (
     CardEarningRule, CardTransaction, EarningProposal, EarningRule, HouseholdCard, ObservedReward,
-    RewardBalance, RewardCalculationAudit, RewardMatch, TABLES,
+    ProductVersion, ReviewItem, RewardBalance, RewardCalculationAudit, RewardMatch, TABLES,
 )
 from perkfolio.services import rule_review
 from scripts.migrate_perkfolio import migrate
@@ -236,6 +236,118 @@ def sapphire_history(app, ledger):
 
 def proposals(browser, token, card):
     return saved(browser, token, api(card, "proposals"), {})["proposals"]
+
+
+def rule_proposal(app, card, scope, selector, *, start="2026-05-01", end="2026-07-31"):
+    with app.app_context():
+        proposal = EarningProposal(card_id=card, issue_key=f"{scope}:{selector}", evidence={}, terms={
+            "scope": scope, "selector": selector, "mode": "total", "multiplier": "4",
+            "effective_from": start, "effective_through": end, "category": None,
+        })
+        db.session.add(proposal)
+        db.session.commit()
+        return proposal.id
+
+
+def rule_operation(browser, token, path, action, status=200):
+    impact = get(browser, path + "/impact")
+    return saved(browser, token, path, {"action": action, "confirm": True, "preview_token": impact["preview_token"]},
+                 status=status)
+
+
+@pytest.mark.parametrize(("installed", "proposed"), [
+    (("category", "travel"), ("merchant", "UNITED AIRLINES")),
+    (("promotion", "UNITED"), ("category", "travel")),
+])
+def test_ink_preferred_blocks_overlapping_travel_and_united_rules(app, ledger, installed, proposed):
+    browser, token, _, card = ledger
+    import_csv(browser, token, card, extra_activity("1234,06/10/2026,06/10/2026,United Airlines,Travel,Sale,-10.00,"))
+    first = api(card, f"proposals/{rule_proposal(app, card, *installed)}")
+    rule_operation(browser, token, first, "approve")
+    assert rule_operation(browser, token, first, "apply")["recalculated"] == 1
+
+    second = api(card, f"proposals/{rule_proposal(app, card, *proposed)}")
+    impact = get(browser, second + "/impact")
+    assert [item["kind"] for item in impact["conflicts"]] == ["approved_rule_overlap"]
+    rule_operation(browser, token, second, "approve", status=400)
+    assert get(browser, second)["status"] == "open"
+
+    import_csv(browser, token, card, extra_activity("1234,06/11/2026,06/11/2026,United Airlines,Hotels,Sale,-20.00,"))
+    with app.app_context():
+        assert CardEarningRule.query.filter_by(card_id=card).count() == 1
+        rows = CardTransaction.query.filter_by(card_id=card).order_by(CardTransaction.transaction_date).all()
+        assert [(row.calculation.category, row.calculation.total) for row in rows] == [("Travel", 40), ("Travel", 80)]
+
+
+def test_overlap_follows_effective_product_versions_without_imported_rows(app, ledger):
+    browser, token, household, _ = ledger
+    card = added_card(catalog_card(app, browser, token, household, "chase-united-explorer", "4567"))
+    with app.app_context():
+        product_id = db.session.get(HouseholdCard, card).product_id
+        db.session.add(ProductVersion(product_id=product_id, label="Temporary catalog without United mapping",
+                                      effective_from=date(2026, 6, 1), effective_through=date(2026, 6, 30)))
+        db.session.commit()
+    merchant = api(card, f"proposals/{rule_proposal(app, card, 'merchant', 'UNITED AIRLINES')}")
+    rule_operation(browser, token, merchant, "approve")
+    rule_operation(browser, token, merchant, "apply")
+    travel = api(card, f"proposals/{rule_proposal(app, card, 'category', 'travel')}")
+
+    for day, overlaps in [("2026-05-31", False), ("2026-06-01", True), ("2026-06-30", True), ("2026-07-01", False)]:
+        saved(browser, token, travel, {"action": "edit", "terms": {"effective_from": day, "effective_through": day}})
+        impact = get(browser, travel + "/impact")
+        assert not impact["transactions"]
+        assert bool(impact["conflicts"]) == overlaps
+
+    rule_operation(browser, token, travel, "approve")
+    rule_operation(browser, token, travel, "apply")
+    import_csv(browser, token, card, extra_activity(
+        "4567,07/01/2026,07/01/2026,United Airlines,Travel,Sale,-10.00,",
+        "4567,07/01/2026,07/01/2026,Other Airline,Travel,Sale,-20.00,",
+    ))
+    with app.app_context():
+        rows = CardTransaction.query.filter_by(card_id=card).order_by(CardTransaction.id).all()
+        assert [(row.calculation.category, row.calculation.total) for row in rows] == [
+            ("United purchases", 40), ("Travel", 80),
+        ]
+
+
+@pytest.mark.parametrize("override_first", [True, False])
+def test_ink_preferred_blocks_manual_override_overlap_in_both_directions(app, ledger, override_first):
+    browser, token, _, card = ledger
+    travel = api(card, f"proposals/{rule_proposal(app, card, 'category', 'travel')}")
+    if not override_first:
+        rule_operation(browser, token, travel, "approve")
+        rule_operation(browser, token, travel, "apply")
+    response = browser.post(f"/perkfolio/cards/{card}/rules", data={
+        "csrf_token": token, "merchant": "United Airlines", "category": "travel", "rate": "5",
+        "effective_from": "2026-06-01",
+    })
+    assert response.status_code == (302 if override_first else 400)
+    if override_first:
+        assert [item["kind"] for item in get(browser, travel + "/impact")["conflicts"]] == ["merchant_override_overlap"]
+        rule_operation(browser, token, travel, "approve", status=400)
+
+
+def test_import_preserves_transaction_and_flags_preexisting_rule_overlap(app, ledger):
+    browser, token, _, card = ledger
+    proposal_ids = [rule_proposal(app, card, "category", "travel"),
+                    rule_proposal(app, card, "merchant", "UNITED AIRLINES")]
+    with app.app_context():
+        for proposal_id in proposal_ids:
+            proposal = db.session.get(EarningProposal, proposal_id)
+            proposal.status = "approved"
+            db.session.add(rule_review._make_rule(proposal, proposal.terms))
+        db.session.commit()
+
+    import_csv(browser, token, card, extra_activity("1234,06/10/2026,06/10/2026,United Airlines,Travel,Sale,-10.00,"))
+    submit_evidence(browser, token, card, "2026-06-10,United Airlines,purchase,10.00,40,4,posted")
+    with app.app_context():
+        row = CardTransaction.query.filter_by(card_id=card).one()
+        assert row.calculation.confidence == "needs_review" and row.calculation.total == 0
+        assert row.calculation.classification_source == "card_rule_conflict" and not row.calculation.components
+        assert row.match.evidence.points == 40
+        review = ReviewItem.query.filter_by(card_id=card, reference=f"match:rule:{row.id}").one()
+        assert "Overlapping card rules" in review.detail
 
 
 def test_sapphire_discovery_proposals_conflicts_and_provenance(app, sapphire_history):

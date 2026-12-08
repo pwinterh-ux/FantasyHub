@@ -278,13 +278,20 @@ class MatchDecision:
 
 
 _MISSING_RULE = ("missing_rule", "No effective base rule covers this transaction.")
+_CARD_RULE_CONFLICT = ("missing_rule", "Overlapping card rules prevent an expected rewards calculation.")
+
+
+def _calculation_issue(transaction):
+    if transaction.calculation.classification_source == "card_rule_conflict":
+        return _CARD_RULE_CONFLICT
+    return _MISSING_RULE
 
 
 def _comparison_issue(evidence, transaction, tolerance):
     if evidence.posting_status == "pending":
         return None
     if transaction.calculation.confidence == "needs_review":
-        return _MISSING_RULE
+        return _calculation_issue(transaction)
     if abs(evidence.points - transaction.calculation.total) > tolerance:
         return ("refund_reversal" if evidence.kind == "refund" else "unexplained",
                 "Issuer rewards differ from calculated rewards beyond tolerance.")
@@ -422,7 +429,7 @@ def reconcile_matches(card, tolerance, *, defer_ids=(), assign=True):
     if not assign:
         defer_ids = {row.id for row in observed if not row.match}
     decisions = _plan_matches(observed, transactions, tolerance, defer_ids)
-    reviews = {f"match:rule:{transaction.id}": _MISSING_RULE for transaction in transactions
+    reviews = {f"match:rule:{transaction.id}": _calculation_issue(transaction) for transaction in transactions
                if transaction.calculation.confidence == "needs_review"}
     for evidence, decision in decisions.items():
         if decision.transaction and not evidence.match:
@@ -432,7 +439,7 @@ def reconcile_matches(card, tolerance, *, defer_ids=(), assign=True):
             if not evidence.requires_manual_match:
                 for candidate in decision.alternatives:
                     reviews[f"match:txn:{candidate.transaction.id}"] = decision.issue
-            if decision.transaction and decision.issue != _MISSING_RULE:
+            if decision.transaction and decision.issue[0] != "missing_rule":
                 reviews[f"match:txn:{decision.transaction.id}"] = decision.issue
     _save_reviews(card.id, reviews, "match:")
     account_reviews = {}

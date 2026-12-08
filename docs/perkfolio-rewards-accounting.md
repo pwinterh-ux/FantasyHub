@@ -2,6 +2,27 @@
 
 Perkfolio calculates expected purchase rewards from catalog versions and card rules. It stores issuer observations in the existing `ObservedReward` table and links purchases and refunds through the existing `RewardMatch` records. Rewards-account balances are observations with their own history. Balance creation, coverage attestation, and reconciliation create no rewards evidence.
 
+## Release scope
+
+The release prioritizes a reliable ledger of card transactions, merchants, spending categories, issuer-reported rewards, and expected rewards. Manage balances and import timing manually. Balance and statement validation are available as backend workflows for separate follow-up.
+
+### Known deferred limitations
+
+- **Pending rewards crossing an available-balance checkpoint.** When the opening available balance already includes a pending earning and the issuer posts it after the checkpoint with a different activity date, validation can count the same earning again without a warning. Use the issuer balance for manual tracking. [PR #54 review finding](https://github.com/pwinterh-ux/FantasyHub/pull/54#discussion_r4847594833)
+- **Previous statement close after a short month.** Without a saved prior close, validation can infer January 28 as the previous close for a February 28 statement on a card configured to close on day 31. This can include earlier unmatched evidence and request coverage for extra days. Supply the known start and end dates to the validation endpoint when checking that period. [PR #54 review finding](https://github.com/pwinterh-ux/FantasyHub/pull/54#discussion_r4847594844)
+
+### Data for upcoming features
+
+| Feature | Available data | Fields or service interfaces to add when needed |
+| --- | --- | --- |
+| Spending totals | Each transaction has a card ID, normalized merchant, issuer category, transaction and post dates, signed amount, and type. The card provides its household and current owner. | Add a household-scoped aggregation service with an explicit date basis and common spending categories. Historical owner reporting would require effective-dated ownership or saved attribution because card ownership is editable. |
+| Welcome bonus eligible spending | Transaction type, dates, amount, and `eligible_spend` provide a starting point. `eligible_spend` records gross purchases. | Add an offer-specific eligibility service with issuer exclusions, the applicable date basis, and refund treatment. Track import coverage if the service reports progress as complete. |
+| Card opening dates and bonus deadlines | `HouseholdCard.opened_on` is required. `welcome_offer` stores a free-text note. | Store structured offer terms such as the spending threshold and deadline or qualification window. |
+| Refund-adjusted spending | `kind` and signed `original_amount` support period net purchases by subtracting refunds, with payments and fees excluded. | For allocating refunds back to the original purchase or bonus window, add a reliable purchase-to-refund association and handling for partial refunds. |
+| Historical earning rates | Effective-dated catalog versions, card rules, calculation snapshots, components, recalculation history, and matched issuer observations capture configured and observed rates. | Provide a date-scoped comparison service that reports provenance and keeps reward programs and units explicit. |
+| Best-card recommendations | The merchant and issuer category can be classified for each product. The catalog and approved rules supply product and owned-card rates. | Provide a read-only quote and ranking interface. Comparing programs needs reward valuations, and some offers need inputs such as purchase channel and cap usage. |
+| Historical spending simulations | Saved amount, type, dates, merchant, and issuer category can be replayed against a different catalog. | Add a side-effect-free quote interface that accepts a candidate product or card and an explicit date policy, and reports assumptions about caps, promotions, and missing issuer details. The current calculator is tied to a household card. |
+
 ## Chase rewards imports
 
 Use **Match rewards → Preview matches** on the card. The parser accepts signed and comma-separated rewards, the Chase `Redemption` label, and mixed posted and current/pending sections. Every response identifies the failed entry by position. The current/pending section records pending observations. Entries without a heading retain unknown posting status. Purchases and refunds require the dollar amount in pasted Chase activity. The advanced structured input accepts six columns with an optional seventh posting-status column.
@@ -85,25 +106,25 @@ The response includes `id`, `account_id`, `program_id`, `unit`, `checkpoint`, `s
 
 Discrepancy tolerances default to an absolute 0.02 program units and a relative 0.005 of expected rewards. Override them using `PERKFOLIO_DISCREPANCY_ABSOLUTE` and `PERKFOLIO_DISCREPANCY_RELATIVE`. The configured comparison uses the greater tolerance.
 
-The rule engine retains dated catalog selection, merchant/category classification and component rounding to hundredths. Existing legacy merchant overrides retain precedence. The approved adjustment then applies a replacement rate, additive bonus, or merchant classification correction. Overlap checks stop contradictory card rules and additive conflicts with issuer promotions. The engine also suppresses a card bonus when a catalog promotion applies. Preview and application use the same calculation and revalidate the impact under the existing card write lock.
+The rule engine retains dated catalog selection, merchant/category classification and component rounding to hundredths. Existing legacy merchant overrides retain precedence. The approved adjustment then applies a replacement rate, additive bonus, or merchant classification correction. Overlap checks use the calculation engine's product-specific classifier for the shared effective dates and consider all supported issuer categories, including for purchases that have yet to be imported. Preview and application revalidate the impact under the card write lock. If stored rules conflict at calculation time, the transaction and actual evidence remain available and Perkfolio flags the expected reward calculation for review. The engine also suppresses a card bonus when a catalog promotion applies.
 
 Service modules are `services/reward_accounts.py` for issuer accounts and balances, `services/reconciliation.py` for evidence matching and statement validation, `services/discrepancies.py` for analysis and proposal generation, and `services/rule_review.py` for decisions, impact and application. `accounting_routes.py` binds these services to authenticated requests.
 
 ## PythonAnywhere staging
 
-After the PR is approved and merged into `stage`, copy the staging source checkout, virtualenv and exact database name from the **Web** tab and staging configuration. Use the existing staging config and take a staging database backup before running the migration.
+After the PR is approved and merged into `stage`, copy the staging source checkout, virtualenv and exact database name from the **Web** tab and staging configuration. Use the existing staging config, including the staging WSGI `PERKFOLIO_ENABLED` setting, and take a staging database backup before running the migration. Run the following in a PythonAnywhere Bash console.
 
 ```bash
-export ROSTERDASH_STAGE_SOURCE='/home/YOUR_ACCOUNT/PATH_TO_STAGE_CHECKOUT'
-export ROSTERDASH_STAGE_VENV='/home/YOUR_ACCOUNT/.virtualenvs/STAGE_VIRTUALENV'
-export ROSTERDASH_STAGE_DATABASE='YOUR_ACCOUNT$STAGE_DATABASE'
-
 (
   set -euo pipefail
+  read -r -p 'Staging source directory: ' ROSTERDASH_STAGE_SOURCE
+  read -r -p 'Staging virtualenv directory: ' ROSTERDASH_STAGE_VENV
+  read -r -p 'Staging MySQL database name: ' ROSTERDASH_STAGE_DATABASE
+  export ROSTERDASH_STAGE_DATABASE
   cd "$ROSTERDASH_STAGE_SOURCE"
   test "$(git branch --show-current)" = stage
   git fetch origin stage
-  git merge --ff-only origin/stage
+  git merge --ff-only FETCH_HEAD
   "$ROSTERDASH_STAGE_VENV/bin/python" - <<'PY'
 import os
 from app import create_app, db
@@ -130,11 +151,13 @@ python -m pytest -q
 
 ### Manual staging verification
 
-1. Check the existing preservation account listed in the staging checklist before and after the migration. Confirm its prior transactions, matches, and totals. Find its legacy snapshot through `GET /cards/{card}/balances`.
-2. On a fresh Ultimate Rewards test card, paste the example above. Confirm all three entries are classified as account movements, repeat the paste, and check the evidence count. Try the fixture with a United card and confirm unit validation stops it. Verify PR #53 matching and masking using the synthetic fixtures in the existing checklist.
-3. Record an opening of `500000` on November 29 and a closing of `362223` on December 6 using posted end-of-day scope. Confirm coverage for November 30 through December 6. Verify calculated balance, observed balance, and zero variance. Remove the coverage assertion and verify the incomplete-coverage status.
-4. Review a saved statement through the statement endpoint. Verify its historical close, expected and actual subsets, and separate account movements. Compare the statement independently from the total rewards balance.
-5. On a synthetic test card with recurring confirmed discrepancies, refresh the proposals, edit its explicit dates, preview, approve, and apply. Check the transaction audit history and existing matches. Reverse it and verify the prior expected calculation is restored.
-6. Access the same account, balance and proposal URLs using a second RosterDash user without household access. Verify the requests return 404.
+1. Check the existing preservation account before and after migration. Confirm its prior transactions, matches, and totals, and find its legacy snapshot through `GET /cards/{card}/balances`. [Staging checklist](perkfolio-staging.md#manual-staging-checklist)
+2. Run the Chase CSV and reward matching checks on test cards. Confirm card-scoped deduplication, household attribution, preserved merchant and issuer category, and exact and potential matches. [Staging checklist](perkfolio-staging.md#manual-staging-checklist)
+3. On a fresh Ultimate Rewards card, paste the partner redemptions and Combine points example above. Verify the signed account movements, then repeat the paste and check the evidence count. Verify that the United card rejects points evidence.
+4. Record a balance and observation date for a test card. Verify that the saved manual observation is visible after reloading the card or fetching its balance history.
+5. On a test card with recurring confirmed discrepancies, refresh the proposals, set explicit dates, preview, approve, and apply. Check the transaction audit history and existing matches. Verify that an overlapping proposal is blocked and that reversing the applied rule restores the prior expected calculation.
+6. Access the same account, balance, and proposal URLs using a second RosterDash user without household access. Verify the requests return 404.
+
+For balance reconciliation follow-up, a posted end-of-day opening of `500000` on November 29 and closing of `362223` on December 6 reconcile the example account activity with coverage for November 30 through December 6. Revoke coverage to check the incomplete-coverage status. For statement validation follow-up, verify the historical close, expected and observed earnings, and separate account movements through the statement endpoint.
 
 The next UI PR can use these contracts for the portfolio, balance history and validation, statement detail, review inbox, and a dedicated proposal and impact flow. Current limitations include English Chase paste layouts, date-level issuer movement precision, account coverage based on reviewer attestations, and no automatic cap modeling, partner identification, or currency conversion. Card sharing applies prospectively. Existing rewards histories need issuer evidence and a reviewed migration before any historical account consolidation.

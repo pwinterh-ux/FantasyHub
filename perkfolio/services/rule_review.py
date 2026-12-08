@@ -14,7 +14,8 @@ from ..models import (
 from ..validation import InputError, RATE, REWARD_TRANSACTION_KINDS, clean_text, decimal_input, fingerprint, iso_date
 from . import discrepancies, reconciliation
 from .reward_engine import (
-    CATEGORIES, MERCHANT_CATEGORIES, _classify, _prefix, calculation_snapshot, calculate, recalculate, rule_matches,
+    CATEGORIES, _classify, _prefix, calculation_snapshot, calculate, possible_categories, product_versions_in_range,
+    recalculate, rule_matches,
 )
 
 REVIEWABLE = {"open", "under_review"}
@@ -116,15 +117,14 @@ def _make_rule(proposal, terms, *, require_dates=True):
     )
 
 
-def _intersects(scope, selector, other_scope, other_selector):
+def _intersects(card, start, end, scope, selector, other_scope, other_selector):
     if scope == "category" and other_scope == "category":
         return selector == other_selector
     if other_scope == "category":
-        return _intersects(other_scope, other_selector, scope, selector)
+        scope, selector, other_scope, other_selector = other_scope, other_selector, scope, selector
     if scope == "category":
-        known = next((category for prefix, category in MERCHANT_CATEGORIES.items() if _prefix(other_selector, prefix)),
-                     None)
-        return known is None or known == selector
+        return any(selector in possible_categories(other_selector, version, is_prefix=other_scope == "promotion")
+                   for version in product_versions_in_range(card, start, end))
     if scope == "promotion" and _prefix(other_selector, selector):
         return True
     if other_scope == "promotion" and _prefix(selector, other_selector):
@@ -139,7 +139,8 @@ def check_manual_override(card, merchant, start, end):
     )
     if end:
         rules = rules.filter(CardEarningRule.effective_from <= end)
-    if any(_intersects(rule.scope, rule.selector, "merchant", merchant) for rule in rules):
+    if any(_intersects(card, max(start, rule.effective_from), min(end or date.max, rule.effective_through),
+                       rule.scope, rule.selector, "merchant", merchant) for rule in rules):
         raise InputError("This merchant override overlaps an approved card rule.")
 
 
@@ -152,14 +153,18 @@ def _rule_conflicts(card, rule):
         CardEarningRule.proposal_id != rule.proposal_id,
     )
     for other in existing.order_by(CardEarningRule.id):
-        if _intersects(rule.scope, rule.selector, other.scope, other.selector):
+        start = max(rule.effective_from, other.effective_from)
+        end = min(rule.effective_through, other.effective_through)
+        if _intersects(card, start, end, rule.scope, rule.selector, other.scope, other.selector):
             conflicts.append({"kind": "approved_rule_overlap", "rule_id": other.id})
     overrides = CardRuleOverride.query.filter(
         CardRuleOverride.card_id == card.id, CardRuleOverride.effective_from <= rule.effective_through,
         or_(CardRuleOverride.effective_through.is_(None), CardRuleOverride.effective_through >= rule.effective_from),
     )
     for other in overrides.order_by(CardRuleOverride.id):
-        if _intersects(rule.scope, rule.selector, "merchant", other.merchant):
+        start = max(rule.effective_from, other.effective_from)
+        end = min(rule.effective_through, other.effective_through or date.max)
+        if _intersects(card, start, end, rule.scope, rule.selector, "merchant", other.merchant):
             conflicts.append({"kind": "merchant_override_overlap", "rule_id": other.id})
     if rule.mode == "bonus":
         versions = ProductVersion.query.filter(
@@ -172,7 +177,7 @@ def _rule_conflicts(card, rule):
                 end = min(rule.effective_through, version.effective_through or date.max,
                           other.effective_through or date.max)
                 if other.component == "other" and start <= end and (not other.merchant_prefix or
-                        _intersects(rule.scope, rule.selector, "promotion", other.merchant_prefix)):
+                        _intersects(card, start, end, rule.scope, rule.selector, "promotion", other.merchant_prefix)):
                     conflicts.append({"kind": "catalog_promotion_overlap", "rule_id": other.id})
     return conflicts
 
