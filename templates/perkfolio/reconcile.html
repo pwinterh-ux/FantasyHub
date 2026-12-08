@@ -30,7 +30,7 @@
         {% set issue = reviews.get('match:evidence:' ~ row.id) %}
         <tr>
           <th scope="row">
-            <a class="pf-link" href="{{ url_for('perkfolio.match', card_id=card.id, evidence_id=row.id) }}">{{ row.description }}</a>
+            <a class="pf-link" href="{{ url_for('perkfolio.match', card_id=card.id, evidence_id=row.id) }}">{{ row.description|perkfolio_mask_ticket }}</a>
             <small>{{ row.activity_date }} · {{ evidence_kinds[row.kind] }}</small>
           </th>
           <td class="pf-number">{{ row.amount|perkfolio_number }}</td>
@@ -48,7 +48,7 @@
               {{ status('needs_review' if issue or not match else 'transaction_confirmed', status_labels) }}
               {% if match %}
               <small>{{ match_labels[match.method] }} · {{ match.confidence }}</small>
-              <small>{{ match.transaction.description }} · #{{ match.transaction_id }}</small>
+              <small>{{ match.transaction.description|perkfolio_mask_ticket }} · #{{ match.transaction_id }}</small>
               <small>{{ match.transaction.transaction_date }} transacted · {{ match.transaction.post_date }} posted</small>
               {% endif %}
               {% if issue %}<small>{{ cause_labels[issue.cause] }}</small>{% endif %}

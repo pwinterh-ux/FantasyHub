@@ -1,18 +1,18 @@
 {% extends "perkfolio/layout.html" %}
-{% from "perkfolio/_ui.html" import csrf, page_header %}
+{% from "perkfolio/_ui.html" import csrf, match_candidate, page_header %}
 {% block pf_title %}Review reward evidence{% endblock %}
 {% block panel %}
 {{ page_header(card, 'Review reward evidence', 'reconcile') }}
 <section class="pf-section pf-form-card">
-  <h2>{{ evidence.description }}</h2>
+  <h2>{{ evidence.description|perkfolio_mask_ticket }}</h2>
   <p>{{ evidence.activity_date }} · {{ evidence.amount|perkfolio_number }} amount · {{ evidence.points|perkfolio_number }} observed {{ card.product.program.unit }}</p>
   {% if evidence.match %}
   {% set match = evidence.match %}
   <dl class="pf-ledger-detail">
-    <div><dt>Matched transaction</dt><dd>#{{ match.transaction_id }} · {{ match.transaction.description }}</dd></div>
+    <div><dt>Matched transaction</dt><dd>#{{ match.transaction_id }} · {{ match.transaction.description|perkfolio_mask_ticket }}</dd></div>
     <div><dt>Method / confidence</dt><dd>{{ match_labels[match.method] }} · {{ match.confidence }}</dd></div>
-    <div><dt>Normalized merchant</dt><dd>{{ evidence.merchant }} / {{ match.transaction.merchant }} · {{ 'matches' if match.merchant_equal else 'differs' }}</dd></div>
-    <div><dt>Absolute amount difference</dt><dd>{{ match.amount_difference|perkfolio_number }}</dd></div>
+    <div><dt>Normalized merchant</dt><dd>{{ evidence.merchant|perkfolio_mask_ticket }} / {{ match.transaction.merchant|perkfolio_mask_ticket }} · {{ 'matches' if match.merchant_equal else 'differs' }}</dd></div>
+    <div><dt>Evidence minus transaction amount</dt><dd>{{ match.amount_difference|perkfolio_number }}</dd></div>
     <div><dt>Evidence minus transaction / post date</dt><dd>{{ match.date_difference }} / {{ match.post_date_difference }} days</dd></div>
     {% if match.override_reason %}<div><dt>Override reason</dt><dd>{{ match.override_reason }}</dd></div>{% endif %}
   </dl>
@@ -25,12 +25,16 @@
 <form class="pf-section pf-form-card pf-form" method="post">
   <h2>Confirm a transaction</h2>
   {{ csrf(token) }}
-  <label>Nearby transactions<select name="candidate">
-    <option value="">Choose a transaction</option>
-    {% for txn in nearby %}
-    <option value="{{ txn.id }}"{% if txn.match and txn.match.evidence_id != evidence.id %} disabled{% endif %}{% if evidence.match and txn.id == evidence.match.transaction_id %} selected{% endif %}>#{{ txn.id }} · {{ txn.transaction_date }} · {{ txn.description }} · {{ txn.original_amount|perkfolio_number }}</option>
-    {% endfor %}
-  </select></label>
+  {% if nearby %}
+    <fieldset class="pf-match-options">
+      <legend>Nearby transactions</legend>
+      {% for candidate in nearby %}
+        {{ match_candidate(candidate, 'candidate', card.product.program.unit) }}
+      {% endfor %}
+    </fieldset>
+  {% else %}
+    <p>No suggested transactions.</p>
+  {% endif %}
   <label>Transaction ID from Activity<input type="number" name="transaction_id" min="1" placeholder="Optional if a nearby transaction is selected"></label>
   <label>Reason for manual confirmation<input name="reason" maxlength="255" required></label>
   <button class="pf-button" name="action" value="match">Confirm match</button>

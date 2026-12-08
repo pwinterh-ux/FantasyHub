@@ -4,6 +4,20 @@
 <span class="pf-status pf-status--{{ code }}">{{ labels[code] }}</span>
 {% endmacro %}
 
+{% macro match_candidate(candidate, name, unit) %}
+{% set txn = candidate.transaction %}
+<label class="pf-match-option">
+  <input type="radio" name="{{ name }}" value="{{ txn.id }}">
+  <span>
+    <strong>{{ txn.description|perkfolio_mask_ticket }}</strong>
+    <small>#{{ txn.id }} · {{ txn.transaction_date }} transacted · {{ txn.post_date }} posted</small>
+    <small>${{ txn.original_amount|abs|perkfolio_number }} · {{ txn.calculation.total|perkfolio_number }} expected {{ unit }}</small>
+    <small>Evidence date difference {{ '%+d'|format(candidate.date_difference) }} days from transaction, {{ '%+d'|format(candidate.post_date_difference) }} from post · Amount difference ${{ candidate.amount_difference|perkfolio_number }}</small>
+    <small>Description similarity {{ candidate.similarity }}% · Score {{ candidate.score }}/100</small>
+  </span>
+</label>
+{% endmacro %}
+
 {% macro card_nav(card, current) %}
 <nav class="pf-tabs" aria-label="Perkfolio">
   <a href="{{ url_for('perkfolio.index', household=card.household_id, card=card.id) }}"{% if current == 'activity' %} aria-current="page"{% endif %}>Activity</a>

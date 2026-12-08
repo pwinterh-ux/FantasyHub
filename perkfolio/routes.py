@@ -1,7 +1,7 @@
 """Authenticated Perkfolio pages and form actions."""
 from collections import Counter
 from contextlib import closing
-from datetime import date, timedelta
+from datetime import date
 from decimal import Decimal
 import re
 
@@ -28,12 +28,14 @@ from .services import activity, imports, reconciliation
 from .services.reward_engine import CATEGORIES, COMMON_RATES, recalculate
 from .validation import (
     EVIDENCE_KINDS, MAX_EVIDENCE_ROWS, MAX_EVIDENCE_TEXT, RATE, REWARD_TRANSACTION_KINDS,
-    InputError, clean_text, decimal_input, fingerprint, iso_date, normalize_merchant, validate_reward_evidence,
+    InputError, clean_text, decimal_input, fingerprint, iso_date, normalize_merchant, redact_airline_ticket,
+    validate_reward_evidence,
 )
 
 CSRF_KEY = "perkfolio_csrf"
 REWARD_PREVIEW_FIELDS = ("activity_date", "description", "kind", "amount", "points", "multiplier", "unit")
 REWARD_PREVIEW_MAX_AGE = 15 * 60
+REWARD_PREVIEW_MATCH_REASON = "Confirmed during rewards import preview."
 ACTIVITY_PAGE_SIZE = 40
 
 
@@ -71,6 +73,9 @@ def format_decimal(value):
 @perkfolio_bp.app_template_filter("perkfolio_rate")
 def format_rate(value):
     return format(value.normalize(), "f") if value is not None else "—"
+
+
+perkfolio_bp.add_app_template_filter(redact_airline_ticket, "perkfolio_mask_ticket")
 
 
 @perkfolio_bp.errorhandler(InputError)
@@ -527,22 +532,42 @@ def preview_rewards(card_id):
     fields = [[str(row[key]) if row[key] is not None else "" for key in REWARD_PREVIEW_FIELDS] for row in rows]
     for row in rows:
         del row["unit"]
+    proposed = reconciliation.preview_evidence(card, rows, _tolerance())
+    return _show_rewards_preview(card, adapter, fields, proposed)
+
+
+def _reward_candidate_signature(proposed):
+    def transaction_snapshot(transaction):
+        return (transaction.id, str(transaction.transaction_date), str(transaction.post_date),
+                str(transaction.original_amount), str(transaction.calculation.total),
+                str(transaction.calculation.multiplier), redact_airline_ticket(transaction.description))
+
+    return fingerprint([
+        (duplicate, decision.method if decision else None, decision.issue if decision else None,
+         transaction_snapshot(decision.transaction) if decision and decision.transaction else None,
+         [(transaction_snapshot(candidate.transaction), candidate.score, candidate.similarity)
+          for candidate in decision.alternatives] if decision else [])
+        for _, duplicate, decision in proposed
+    ])
+
+
+def _show_rewards_preview(card, adapter, fields, proposed, error=None, status=200):
+    payload = {"fields": fields, "candidates": _reward_candidate_signature(proposed)}
     return render_template(
         "perkfolio/rewards_preview.html", card=card, adapter=adapter,
-        rows=reconciliation.preview_evidence(card, rows, _tolerance()),
-        preview_token=_reward_preview_serializer(card.id).dumps(fields), evidence_kinds=EVIDENCE_KINDS,
-    )
+        rows=proposed, preview_token=_reward_preview_serializer(card.id).dumps(payload),
+        evidence_kinds=EVIDENCE_KINDS, error=error,
+    ), status
 
 
-def _confirm_rewards(card):
-    adapter = adapters_for(card.product)
-    if not adapter:
-        abort(404)
-    message = f"Preview the {adapter.rewards_label} again before importing."
+def _load_rewards_preview(card, message):
     try:
-        fields = _reward_preview_serializer(card.id).loads(_field("preview_token"), max_age=REWARD_PREVIEW_MAX_AGE)
+        payload = _reward_preview_serializer(card.id).loads(_field("preview_token"), max_age=REWARD_PREVIEW_MAX_AGE)
     except BadData:
         raise InputError(message) from None
+    if not isinstance(payload, dict) or not isinstance(payload.get("candidates"), str):
+        raise InputError(message)
+    fields = payload.get("fields")
     if not isinstance(fields, list) or not 1 <= len(fields) <= MAX_EVIDENCE_ROWS:
         raise InputError(message)
     rows = []
@@ -553,8 +578,61 @@ def _confirm_rewards(card):
         *values, unit = row
         validate_reward_unit(card.product.program, unit)
         rows.append(validate_reward_evidence(*values, require_amount=True, unit=unit))
+    return fields, rows, payload["candidates"]
+
+
+def _reward_match_choices(proposed):
+    submitted = {name: request.form.getlist(name) for name in request.form if name.startswith("match_")}
+    choices = {}
+    selected_transactions = set()
+    for index, (_, _, decision) in enumerate(proposed, 1):
+        if not decision or not decision.alternatives:
+            continue
+        values = submitted.pop(f"match_{index}", [])
+        if not values:
+            raise InputError("Choose a transaction or Leave unmatched for review for every potential match.")
+        candidates = {str(candidate.transaction.id): candidate.transaction for candidate in decision.alternatives}
+        if len(values) != 1 or (values[0] != "unmatched" and values[0] not in candidates):
+            raise InputError("Choose a transaction shown for this evidence entry.")
+        transaction = candidates.get(values[0])
+        if transaction:
+            if transaction.id in selected_transactions:
+                raise InputError("Choose each transaction for only one evidence entry.")
+            selected_transactions.add(transaction.id)
+        choices[index] = transaction
+    if submitted:
+        raise InputError("Choose a transaction shown for this evidence entry.")
+    return choices
+
+
+def _confirm_rewards(card):
+    adapter = adapters_for(card.product)
+    if not adapter:
+        abort(404)
+    try:
+        fields, rows, signature = _load_rewards_preview(card, f"Preview the {adapter.rewards_label} again before importing.")
+    except InputError as error:
+        return _show_reconcile(card, paste_error=str(error)), 400
+    proposed = reconciliation.preview_evidence(card, rows, _tolerance())
+    if signature != _reward_candidate_signature(proposed):
+        return _show_rewards_preview(card, adapter, fields, proposed,
+                                     error="Available matches changed. Review this new preview before importing.", status=409)
+    try:
+        choices = _reward_match_choices(proposed)
+    except InputError as error:
+        return _show_rewards_preview(card, adapter, fields, proposed, error=str(error), status=400)
+
     added = reconciliation.add_evidence(card, g.perkfolio_actor, rows, source=adapter.rewards_source)
-    matches = reconciliation.reconcile_matches(card, _tolerance())
+    new_indexes = (index for index, (_, duplicate, _) in enumerate(proposed, 1) if not duplicate)
+    deferred = set()
+    for index, entry in zip(new_indexes, added, strict=True):
+        if index in choices:
+            transaction = choices[index]
+            if transaction is None:
+                deferred.add(entry.id)
+            else:
+                reconciliation.manual_match(entry, transaction, g.perkfolio_actor, REWARD_PREVIEW_MATCH_REASON)
+    matches = reconciliation.reconcile_matches(card, _tolerance(), defer_ids=deferred) if added else {}
     matched = sum(matches[entry].transaction is not None for entry in added if entry in matches)
     account_activity = sum(entry.kind not in REWARD_TRANSACTION_KINDS for entry in added)
     unmatched = len(added) - matched - account_activity
@@ -635,13 +713,7 @@ def match(card_id, evidence_id):
         reconciliation.reconcile_matches(card, _tolerance())
         return _save("Reward evidence updated.", url_for("perkfolio.reconcile", card_id=card.id))
 
-    nearby = []
-    if transaction_evidence and not evidence.withdrawn_at:
-        nearby = CardTransaction.query.filter(
-            CardTransaction.card_id == card.id, CardTransaction.kind == evidence.kind,
-            CardTransaction.transaction_date.between(evidence.activity_date - timedelta(days=7),
-                                                    evidence.activity_date + timedelta(days=7)),
-        ).options(joinedload(CardTransaction.match)).order_by(CardTransaction.transaction_date, CardTransaction.id).all()
+    nearby = reconciliation.manual_candidates(evidence) if transaction_evidence and not evidence.withdrawn_at else []
     return render_template("perkfolio/match.html", card=card, evidence=evidence, nearby=nearby, transaction_evidence=transaction_evidence)
 
 

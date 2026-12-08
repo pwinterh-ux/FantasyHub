@@ -33,27 +33,27 @@ class InputError(ValueError):
 
 
 def redact_airline_ticket(value):
-    """Mask known airline ticket numbers in normalized descriptions."""
+    """Mask known airline ticket numbers, preserving other descriptions as entered."""
     def mask(match):
         united, american, southwest, serial = match.groups()
         carrier = AIRLINE_CARRIERS[united or american or southwest]
         last_four = "".join(serial.split())[-4:]
         return f"{carrier} TICKET XXXXXXXXX{last_four}"
 
-    return AIRLINE_TICKET.sub(mask, value)
+    normalized = unicodedata.normalize("NFKC", value)
+    redacted = AIRLINE_TICKET.sub(mask, normalized)
+    return value if redacted == normalized else redacted
 
 
 def clean_text(value, label, length, *, required=True, preserve=False, airline_ticket=False):
     value = value or ""
     if (required and not value.strip()) or len(value) > length or "\x00" in value:
         raise InputError(f"{label} must contain up to {length} characters.")
-    normalized = unicodedata.normalize("NFKC", value)
     if airline_ticket:
-        redacted = redact_airline_ticket(normalized)
-        if redacted != normalized:
-            value = normalized = redacted
-            if len(value) > length:
-                raise InputError(f"{label} must contain up to {length} characters.")
+        value = redact_airline_ticket(value)
+        if len(value) > length:
+            raise InputError(f"{label} must contain up to {length} characters.")
+    normalized = unicodedata.normalize("NFKC", value)
     if ACCOUNT_NUMBER.search(normalized):
         raise InputError(f"{label} appears to contain a full card number.")
     return value if preserve else value.strip()
@@ -62,6 +62,10 @@ def clean_text(value, label, length, *, required=True, preserve=False, airline_t
 def normalize_merchant(value):
     value = unicodedata.normalize("NFKC", value).upper()
     return " ".join(re.findall(r"[^\W_]+", value, flags=re.UNICODE))
+
+
+def canonical_merchant(description):
+    return normalize_merchant(redact_airline_ticket(description))
 
 
 def decimal_input(value, label, quantum=MONEY):

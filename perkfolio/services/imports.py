@@ -6,7 +6,7 @@ from decimal import Decimal
 
 from app import db
 from ..models import CardTransaction, ImportBatch, utcnow
-from ..validation import InputError, fingerprint, redact_airline_ticket
+from ..validation import InputError, canonical_merchant, fingerprint
 from .reward_engine import calculate
 
 PREVIEW_LIFETIME = timedelta(hours=1)
@@ -31,12 +31,12 @@ def duplicate_candidates(card_id, rows):
     exact = Counter()
     dates_by_identity = defaultdict(set)
     for row in existing:
-        merchant = redact_airline_ticket(row.merchant)
+        merchant = canonical_merchant(row.description)
         txn_date, post_date = row.transaction_date.isoformat(), row.post_date.isoformat()
         amount = str(row.original_amount)
         key = row.fingerprint
         if merchant != row.merchant:
-            # Compare historical tickets using the masked fingerprint without changing the ledger.
+            # Compare using the current merchant fingerprint without changing the ledger.
             other_type = row.source_type.strip().casefold() if row.kind == "other" else None
             key = fingerprint(txn_date, post_date, merchant, row.kind, amount, other_type)
         exact[key] += 1

@@ -152,9 +152,9 @@ def reward_preview_token(response):
     return re.search(r'name="preview_token" value="([^"]+)"', response.get_data(as_text=True))[1]
 
 
-def confirm_rewards(browser, token, card, preview_token, *, follow_redirects=False):
+def confirm_rewards(browser, token, card, preview_token, *, follow_redirects=False, **choices):
     return browser.post(f"/perkfolio/cards/{card}/reconcile", follow_redirects=follow_redirects,
-                        data=dict(csrf_token=token, action="confirm_rewards", preview_token=preview_token))
+                        data=dict(csrf_token=token, action="confirm_rewards", preview_token=preview_token, **choices))
 
 
 def extra_activity(*rows):
@@ -255,7 +255,7 @@ $20.00
     reward_page = preview_rewards(browser, token, card, rewards)
     signed_preview = reward_preview_token(reward_page)
     signer = URLSafeTimedSerializer(app.secret_key, salt=f"perkfolio.chase-rewards:1:{card}")
-    assert [row[1] for row in signer.loads(signed_preview)] == masks[:2]
+    assert [row[1] for row in signer.loads(signed_preview)["fields"]] == masks[:2]
     assert reward_page.data.count(b"Exact transaction date") == 2
     result = confirm_rewards(browser, token, card, signed_preview, follow_redirects=True)
     assert "Added 2 · 0 duplicate · 2 matched" in result.get_data(as_text=True)
@@ -425,7 +425,7 @@ def test_chase_rewards_match_rank_ambiguity_missing_and_variance(app, ledger):
         "1234,11/18/2026,11/19/2026,Ranked shop,General,Return,12.00,",
         "1234,11/15/2026,11/16/2026,Nearby shop,General,Sale,-10.00,",
         "1234,11/14/2026,11/15/2026,Nearby shop,General,Sale,-10.00,",
-        "1234,11/14/2026,11/15/2026,Too far,General,Sale,-14.20,",
+        "1234,11/07/2026,11/08/2026,Too far,General,Sale,-14.20,",
     ))
     rewards = """Tied shop
 Nov 17, 2026
@@ -451,24 +451,29 @@ $10.00
 """
     page = preview_rewards(browser, token, card, rewards)
     pending = reward_preview_token(page)
-    assert b"Ambiguous match" in page.data and b"No transaction found" in page.data
-    assert page.data.count(b"Exact transaction date") == 2
-    assert b"Nearby date match" in page.data
-    assert page.data.count(b"Expected points difference") == 1
-    result = confirm_rewards(browser, token, card, pending, follow_redirects=True)
-    assert "Added 5 · 0 duplicate · 3 matched · 2 unmatched · 0 account activity" in result.get_data(as_text=True)
+    assert page.data.count(b"Ambiguous exact match") == 2 and b"No match found" in page.data
+    assert page.data.count(b"Exact transaction date") == 1
+    assert page.data.count(b"Potential match") == 3
+    with app.app_context():
+        ranked = CardTransaction.query.filter_by(merchant="RANKED SHOP", kind="purchase",
+                                                 transaction_date=date(2026, 11, 18)).one().id
+    result = confirm_rewards(browser, token, card, pending, follow_redirects=True,
+                             match_1="unmatched", match_3=ranked, match_5="unmatched")
+    assert "Added 5 · 0 duplicate · 2 matched · 3 unmatched · 0 account activity" in result.get_data(as_text=True)
     assert b"Needs review" in result.data
     with app.app_context():
         matches = {match.evidence.kind + match.evidence.merchant: match for match in RewardMatch.query}
-        exact = matches["purchaseRANKED SHOP"]
-        assert exact.method == "transaction_date"
-        assert exact.transaction.transaction_date == date(2026, 11, 18)
-        assert exact.transaction.calculation.total == Decimal("12.00")
-        assert exact.evidence.points == Decimal("120.00")
+        selected = matches["purchaseRANKED SHOP"]
+        assert selected.method == "manual" and selected.transaction_id == ranked
+        assert selected.confirmed_by == 1 and selected.override_reason == "Confirmed during rewards import preview."
+        assert selected.merchant_equal and selected.amount_difference == Decimal("0.00")
+        assert (selected.date_difference, selected.post_date_difference) == (0, -1)
+        assert selected.transaction.calculation.total == Decimal("12.00")
+        assert selected.evidence.points == Decimal("120.00")
         assert matches["refundRANKED SHOP"].transaction.kind == "refund"
-        assert matches["purchaseNEARBY SHOP"].transaction.post_date == date(2026, 11, 16)
+        assert "purchaseNEARBY SHOP" not in matches
         assert {item.cause for item in reconciliation.active_reviews(card).values()} == {
-            "ambiguous_match", "missing_transaction", "unexplained",
+            "ambiguous_match", "missing_transaction", "potential_match", "unexplained",
         }
 
 
@@ -476,18 +481,176 @@ def test_chase_rewards_competing_claims_and_fresh_confirmation(app, ledger):
     browser, token, _, card = ledger
     rewards = "Example Shop\nNov 18, 2026\n10 pts\n$10.00\n"
     initial = preview_rewards(browser, token, card, rewards)
-    assert b"No transaction found" in initial.data
+    assert b"No match found" in initial.data
     import_csv(browser, token, card, extra_activity("1234,11/18/2026,11/19/2026,Example Shop,General,Sale,-10.00,"))
     competing = preview_rewards(browser, token, card, rewards * 2)
-    assert competing.data.count(b"Ambiguous match") == 2
-    result = confirm_rewards(browser, token, card, reward_preview_token(initial), follow_redirects=True)
-    assert "Added 1 · 0 duplicate · 1 matched · 0 unmatched · 0 account activity" in result.get_data(as_text=True)
-    result = confirm_rewards(browser, token, card, reward_preview_token(competing), follow_redirects=True)
-    assert "Added 1 · 1 duplicate · 0 matched · 1 unmatched · 0 account activity" in result.get_data(as_text=True)
+    assert competing.data.count(b"Ambiguous exact match") == 2
+    result = confirm_rewards(browser, token, card, reward_preview_token(initial))
+    assert result.status_code == 409 and b"Available matches changed" in result.data
+    with app.app_context():
+        transaction = CardTransaction.query.one().id
+        assert ObservedReward.query.count() == RewardMatch.query.count() == 0
+    rejected = confirm_rewards(browser, token, card, reward_preview_token(competing),
+                               match_1=transaction, match_2=transaction)
+    assert rejected.status_code == 400 and b"Choose each transaction for only one evidence entry" in rejected.data
+    result = confirm_rewards(browser, token, card, reward_preview_token(competing), follow_redirects=True,
+                             match_1="unmatched", match_2="unmatched")
+    assert "Added 2 · 0 duplicate · 0 matched · 2 unmatched · 0 account activity" in result.get_data(as_text=True)
     with app.app_context():
         assert ObservedReward.query.count() == 2
         assert RewardMatch.query.count() == 0
         assert {item.cause for item in reconciliation.active_reviews(card).values()} == {"ambiguous_match"}
+
+
+def candidate_ids(page, name):
+    return [int(value) for value in re.findall(rf'type="radio" name="{name}" value="([0-9]+)"',
+                                               page.get_data(as_text=True))]
+
+
+def test_potential_candidates_share_score_order_and_require_an_explicit_choice(app, ledger):
+    browser, token, _, card = ledger
+    import_csv(browser, token, card, extra_activity(
+        "1234,11/17/2026,11/17/2026,Riverside Coffee,General,Sale,-10.00,",
+        "1234,11/18/2026,11/18/2026,Riverside Coffee Co,General,Sale,-10.00,",
+        "1234,11/18/2026,11/18/2026,Riverside Coffee,General,Sale,-10.25,",
+        "1234,11/14/2026,11/15/2026,Riverside Coffee,General,Sale,-10.40,",
+        "1234,11/18/2026,11/18/2026,Different Hardware,General,Sale,-10.00,",
+        "1234,11/18/2026,11/18/2026,Riverside Coffee,General,Return,10.00,",
+    ))
+    rewards = "Riverside Coffee\nNov 18, 2026\n10 pts\n$10.00\n"
+    page = preview_rewards(browser, token, card, rewards)
+    pending = reward_preview_token(page)
+    with app.app_context():
+        transactions = CardTransaction.query.order_by(CardTransaction.source_row).all()
+        best, similar, amount, below_cutoff, unrelated, refund = [transaction.id for transaction in transactions]
+    assert candidate_ids(page, "match_1") == [best, similar, amount]
+    assert b"Exact match" not in page.data and b"Potential match" in page.data
+    assert b"Amount difference $0.25" in page.data and b"2026-11-17 posted" in page.data
+    assert b"Leave unmatched for review" in page.data
+    assert not re.search(rb'<input type="radio"[^>]*\bchecked\b', page.data)
+
+    missing = confirm_rewards(browser, token, card, pending)
+    assert missing.status_code == 400 and b"for every potential match" in missing.data
+    assert candidate_ids(missing, "match_1") == [best, similar, amount]
+    for invalid in (below_cutoff, unrelated, refund):
+        rejected = confirm_rewards(browser, token, card, pending, match_1=invalid)
+        assert rejected.status_code == 400 and b"Choose a transaction shown for this evidence entry" in rejected.data
+    with app.app_context():
+        assert ObservedReward.query.count() == RewardMatch.query.count() == 0
+
+    saved = confirm_rewards(browser, token, card, pending, match_1="unmatched", follow_redirects=True)
+    assert b"1 unmatched" in saved.data and b"Potential transaction requires confirmation" in saved.data
+    with app.app_context():
+        evidence = ObservedReward.query.one()
+        assert evidence.match is None
+        path = f"/perkfolio/cards/{card}/evidence/{evidence.id}/match"
+    manual = browser.get(path)
+    assert candidate_ids(manual, "candidate") == [best, similar, amount]
+    assert b"Description similarity" in manual.data and b"Score" in manual.data
+    picked = browser.post(path, data=dict(csrf_token=token, action="match", candidate=amount, reason="Receipt checked"))
+    assert picked.status_code == 302
+    with app.app_context():
+        match = RewardMatch.query.one()
+        assert match.method == "manual" and match.transaction_id == amount
+        assert match.amount_difference == Decimal("-0.25") and match.merchant_equal
+
+
+def test_potential_preview_rejects_candidate_matched_after_preview(app, ledger):
+    browser, token, _, card = ledger
+    import_csv(browser, token, card, extra_activity("1234,11/17/2026,11/17/2026,Garden Cafe,General,Sale,-10.00,"))
+    rewards = "Garden Cafe\nNov 18, 2026\n10 pts\n$10.00\n"
+    page = preview_rewards(browser, token, card, rewards)
+    candidate, = candidate_ids(page, "match_1")
+    submit_evidence(browser, token, card, "2026-11-17,Garden Cafe,purchase,10.00,10,")
+    rejected = confirm_rewards(browser, token, card, reward_preview_token(page), match_1=candidate)
+    assert rejected.status_code == 409 and b"Available matches changed" in rejected.data
+    assert b"No match found" in rejected.data and candidate_ids(rejected, "match_1") == []
+    with app.app_context():
+        assert ObservedReward.query.count() == 1 and RewardMatch.query.one().method == "transaction_date"
+
+
+def test_csv_import_after_evidence_suggests_review_and_can_later_link_an_exact_match(app, ledger):
+    browser, token, _, card = ledger
+    rewards = "Garden Cafe\nNov 18, 2026\n10 pts\n$10.00\n"
+    submit_evidence(browser, token, card, "2026-11-18,Garden Cafe,purchase,10.00,10,")
+    with app.app_context():
+        evidence_id = ObservedReward.query.one().id
+        assert reconciliation.active_reviews(card)[f"match:evidence:{evidence_id}"].cause == "missing_transaction"
+
+    import_csv(browser, token, card, extra_activity("1234,11/16/2026,11/17/2026,Garden Cafe,General,Sale,-10.00,"))
+    with app.app_context():
+        cause = reconciliation.active_reviews(card)[f"match:evidence:{evidence_id}"].cause
+        assert cause == "potential_match" and RewardMatch.query.count() == 0
+        candidate_id = CardTransaction.query.one().id
+    manual = browser.get(f"/perkfolio/cards/{card}/evidence/{evidence_id}/match")
+    assert candidate_ids(manual, "candidate") == [candidate_id]
+    assert b"Duplicate evidence" in preview_rewards(browser, token, card, rewards).data
+
+    import_csv(browser, token, card, extra_activity("1234,11/18/2026,11/19/2026,Garden Cafe,General,Sale,-10.00,"))
+    with app.app_context():
+        match = RewardMatch.query.one()
+        assert match.evidence_id == evidence_id and match.method == "transaction_date"
+        assert match.transaction_id != candidate_id
+        assert not reconciliation.active_reviews(card)
+
+
+def test_leave_unmatched_stays_eligible_and_reconciliation_preserves_existing_assignments(app, ledger):
+    browser, token, _, card = ledger
+    import_csv(browser, token, card, extra_activity(
+        "1234,11/16/2026,11/17/2026,Garden Cafe,General,Sale,-10.00,",
+        "1234,11/14/2026,11/15/2026,Older Bookstore,General,Sale,-8.00,",
+    ))
+    submit_evidence(browser, token, card, "2026-11-15,Older Bookstore,purchase,8.00,8,")
+    with app.app_context():
+        match = RewardMatch.query.one()
+        match.method, match.date_difference, match.post_date_difference = "date_tolerance", 2, 1
+        match.evidence.activity_date = date(2026, 11, 16)
+        existing_id = match.id
+        db.session.commit()
+
+    rewards = "Garden Cafe\nNov 18, 2026\n10 pts\n$10.00\n"
+    pending = reward_preview_token(preview_rewards(browser, token, card, rewards))
+    assert confirm_rewards(browser, token, card, pending, match_1="unmatched").status_code == 302
+    with app.app_context():
+        assert ObservedReward.query.filter_by(merchant="GARDEN CAFE").one().match is None
+        assert RewardMatch.query.one().id == existing_id
+    import_csv(browser, token, card, extra_activity("1234,11/18/2026,11/19/2026,Garden Cafe,General,Sale,-10.00,"))
+    with app.app_context():
+        assert ObservedReward.query.filter_by(merchant="GARDEN CAFE").one().match.method == "transaction_date"
+        prior = db.session.get(RewardMatch, existing_id)
+        assert prior.method == "date_tolerance" and (prior.date_difference, prior.post_date_difference) == (2, 1)
+
+
+def test_signed_preview_compares_legacy_and_masked_tickets_without_exposing_legacy_number(app, ledger):
+    browser, token, _, card = ledger
+    import_csv(browser, token, card, extra_activity(
+        "1234,12/06/2026,12/07/2026,UNITED 0167429900240,Travel,Sale,-10.00,",
+        "1234,12/06/2026,12/07/2026,UNITED 0167429900240,Travel,Sale,-20.00,",
+    ))
+    legacy = "UNITED 0167429900240"
+    with app.app_context():
+        for transaction in CardTransaction.query:
+            transaction.description = transaction.merchant = legacy
+        db.session.commit()
+    rewards = (
+        "United Airlines 016 7429900240\nDec 7, 2026\n30 pts\n$10.00\n"
+        "United 0167429900239\nDec 7, 2026\n60 pts\n$20.00\n"
+    )
+    page = preview_rewards(browser, token, card, rewards)
+    pending = reward_preview_token(page)
+    assert page.data.count(b"Exact post date match") == 1
+    assert page.data.count(b"Potential match") == 1
+    assert b"UNITED TICKET XXXXXXXXX0240" in page.data and b"UNITED TICKET XXXXXXXXX0239" in page.data
+    assert b"0167429900240" not in page.data and b"0167429900239" not in page.data
+    assert confirm_rewards(browser, token, card, pending, match_2="unmatched").status_code == 302
+    with app.app_context():
+        match = RewardMatch.query.one()
+        assert match.method == "post_date" and match.merchant_equal
+        assert match.transaction.merchant == legacy and match.evidence.merchant == "UNITED TICKET XXXXXXXXX0240"
+        assert ObservedReward.query.filter_by(merchant="UNITED TICKET XXXXXXXXX0239").one().match is None
+        path = f"/perkfolio/cards/{card}/evidence/{match.evidence_id}/match"
+    review = browser.get(path)
+    assert b"UNITED TICKET XXXXXXXXX0240" in review.data and b"0167429900240" not in review.data
 
 
 def test_chase_rewards_authorization_csrf_and_confirmation_validation(app, ledger):
@@ -508,7 +671,8 @@ def test_chase_rewards_authorization_csrf_and_confirmation_validation(app, ledge
     assert preview_rewards(partner, partner_token, card).status_code == 200
     assert confirm_rewards(partner, partner_token, card, pending).status_code == 400
     signer = URLSafeTimedSerializer(app.secret_key, salt=f"perkfolio.chase-rewards:1:{card}")
-    invalid = signer.dumps([["2026-11-18", "Example Shop", "purchase", "10.00", "NaN", "", "points"]])
+    invalid = signer.dumps({"fields": [["2026-11-18", "Example Shop", "purchase", "10.00", "NaN", "", "points"]],
+                            "candidates": "invalid"})
     assert b"Enter a valid decimal for observed points" in confirm_rewards(browser, token, card, invalid).data
     with app.app_context():
         assert ObservedReward.query.count() == RewardMatch.query.count() == 0
@@ -597,7 +761,7 @@ def _assert_matched(app, card, expected_evidence):
             assert transaction.merchant == evidence["merchant"]
             assert transaction.original_amount == -evidence["amount"]
             assert match.amount_difference == Decimal("0") and match.merchant_equal
-            assert abs(match.date_difference) <= 2
+            assert 0 in (match.date_difference, match.post_date_difference)
             assert calculation.total == match.evidence.points == evidence["points"]
             assert calculation.multiplier == evidence["multiplier"]
             assert calculation.version.label == "Ink Preferred v1"
@@ -623,7 +787,7 @@ def test_full_fixture_import_and_evidence(app, ledger):
     assert b"7 confirmed" in page.data
     assert b"-1,700.00" not in page.data
     page = browser.get(f"/perkfolio/cards/{card}/reconcile")
-    assert b"Exact post date" in page.data and b"Nearby date match" in page.data
+    assert b"Exact post date" in page.data and b"Exact transaction date" in page.data
     assert b"Account activity" in page.data and b"-1,700.00" in page.data
     assert browser.get(preview_path).status_code == 302
     with app.app_context():
@@ -1101,11 +1265,13 @@ def test_united_miles_preview_confirm_and_unit_scope(app, ledger):
         mismatch = preview_rewards(browser, token, card, source)
         assert mismatch.status_code == 400 and expected in mismatch.data
     signer = URLSafeTimedSerializer(app.secret_key, salt=f"perkfolio.chase-rewards:1:{united}")
-    invalid = signer.dumps([["2026-12-07", "SHUTTERFLY, INC.", "purchase", "186.56", "186.56", "1", "points"]])
+    invalid = signer.dumps({"fields": [["2026-12-07", "SHUTTERFLY, INC.", "purchase", "186.56", "186.56", "1", "points"]],
+                            "candidates": "invalid"})
     rejected = confirm_rewards(browser, token, united, invalid)
     assert rejected.status_code == 400 and b"United MileagePlus accepts miles" in rejected.data
     assert b"Added 4" in confirm_rewards(browser, token, united, miles_token, follow_redirects=True).data
-    assert b"Added 0" in confirm_rewards(browser, token, united, miles_token, follow_redirects=True).data
+    replay = confirm_rewards(browser, token, united, miles_token)
+    assert replay.status_code == 409 and b"Duplicate evidence" in replay.data
     with app.app_context():
         assert ObservedReward.query.count() == RewardMatch.query.count() == 4
         for match in RewardMatch.query:
