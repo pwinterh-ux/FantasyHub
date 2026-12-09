@@ -7,6 +7,10 @@
   <div class="pf-section-header">
     <div><h2>{{ adapter.rewards_label }}</h2><p>{{ rows|length }} entries. Matches are checked again when you import.</p></div>
   </div>
+  {% if representations > rows|length %}
+  <p>{{ representations }} clipboard representations recognized. {{ representations - rows|length }} summary/detail
+    pairs consolidated. {{ rows|length }} issuer activity observations ready for review.</p>
+  {% endif %}
   {% if error %}<p class="pf-alert" role="alert">{{ error }}</p>{% endif %}
   <div class="pf-scroll" tabindex="0" role="region" aria-label="Proposed reward matches">
     <table class="pf-table">

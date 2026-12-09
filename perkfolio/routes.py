@@ -539,19 +539,20 @@ def preview_rewards(card_id):
     if not adapter:
         abort(404)
     try:
-        rows = adapter.parse_rewards(request.form.get("rewards_text", ""))
-        for index, row in enumerate(rows, 1):
+        clipboard = adapter.parse_rewards(request.form.get("rewards_text", ""))
+        rows = clipboard.rows
+        for row, location in zip(rows, clipboard.locations, strict=True):
             try:
                 validate_reward_unit(card.product.program, row["unit"])
             except InputError as error:
-                raise InputError(f"Chase rewards entry {index}. {error}") from None
+                raise InputError(f"{location}. {error}") from None
     except InputError as error:
         return _show_reconcile(card, paste_error=str(error)), 400
     fields = [[str(row[key]) if row[key] is not None else "" for key in REWARD_PREVIEW_FIELDS] for row in rows]
     for row in rows:
         del row["unit"]
     proposed = reconciliation.preview_evidence(card, rows, _tolerance())
-    return _show_rewards_preview(card, adapter, fields, proposed)
+    return _show_rewards_preview(card, adapter, fields, proposed, representations=clipboard.representations)
 
 
 def _reward_candidate_signature(proposed):
@@ -574,13 +575,13 @@ def _reward_destination(card):
     return [card.household_id, card.owner_id, card.last_four, reward_accounts.account_for_card(card).id]
 
 
-def _show_rewards_preview(card, adapter, fields, proposed, error=None, status=200):
+def _show_rewards_preview(card, adapter, fields, proposed, *, representations, error=None, status=200):
     payload = {"fields": fields, "candidates": _reward_candidate_signature(proposed),
-               "destination": _reward_destination(card)}
+               "destination": _reward_destination(card), "representations": representations}
     return render_template(
         "perkfolio/rewards_preview.html", card=card, adapter=adapter,
         rows=proposed, preview_token=_reward_preview_serializer(card.id).dumps(payload),
-        evidence_kinds=EVIDENCE_KINDS, error=error,
+        evidence_kinds=EVIDENCE_KINDS, representations=representations, error=error,
     ), status
 
 
@@ -605,7 +606,10 @@ def _load_rewards_preview(card, message):
         rows.append(validate_reward_evidence(*values, require_amount=True, unit=unit, posting_status=status))
     if "destination" in payload and payload["destination"] != _reward_destination(card):
         raise InputError("The card or rewards account changed. Preview the issuer activity again.")
-    return fields, rows, payload["candidates"]
+    representations = payload.get("representations", len(rows))
+    if type(representations) is not int or not len(rows) <= representations <= 2 * len(rows):
+        raise InputError(message)
+    return fields, rows, payload["candidates"], representations
 
 
 def _reward_match_choices(proposed):
@@ -637,12 +641,14 @@ def _confirm_rewards(card):
     if not adapter:
         abort(404)
     try:
-        fields, rows, signature = _load_rewards_preview(card, f"Preview the {adapter.rewards_label} again before importing.")
+        fields, rows, signature, representations = _load_rewards_preview(
+            card, f"Preview the {adapter.rewards_label} again before importing."
+        )
     except InputError as error:
         return _show_reconcile(card, paste_error=str(error)), 400
     proposed = reconciliation.preview_evidence(card, rows, _tolerance())
     if signature != _reward_candidate_signature(proposed):
-        return _show_rewards_preview(card, adapter, fields, proposed,
+        return _show_rewards_preview(card, adapter, fields, proposed, representations=representations,
                                      error="Available matches changed. Review this new preview before importing.", status=409)
     try:
         choices = _reward_match_choices(proposed)
@@ -652,7 +658,8 @@ def _confirm_rewards(card):
             raise InputError("Choose distinct occurrences from this preview.")
         distinct = {int(index) for index in requested}
     except InputError as error:
-        return _show_rewards_preview(card, adapter, fields, proposed, error=str(error), status=400)
+        return _show_rewards_preview(card, adapter, fields, proposed, representations=representations,
+                                     error=str(error), status=400)
 
     added = reconciliation.add_evidence(card, g.perkfolio_actor, rows, source=adapter.rewards_source,
                                         distinct_indexes=distinct)
