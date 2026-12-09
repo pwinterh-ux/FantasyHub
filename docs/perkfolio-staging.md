@@ -68,9 +68,17 @@ Perkfolio masks 13-digit ticket numbers when the description pairs a recognized 
 ## Match issuer rewards
 
 1. First confirm the CSV for the same card.
-2. Open **Match rewards** on the same card. Copy the posted entries from Chase Rewards Activity, paste them into the form, and choose **Preview matches**. For Ultimate Rewards cards, use text with `pt`, `pts`, `point`, or `points`. For United Explorer, use `mile` or `miles`.
+2. Open **Match rewards** on the same card. Copy the posted or pending entries from Chase Rewards Activity, paste them into the form, and choose **Preview matches**. For Ultimate Rewards cards, use text with `pt`, `pts`, `point`, or `points`. For United Explorer, use `mile` or `miles`.
 3. Review the exact, potential, missing, duplicate, and account-activity results. For each **Potential match**, choose a suggested transaction or **Leave unmatched for review**. The preview starts with every choice blank. A selected suggestion is recorded as a manual match with the confirming user and a reason. Review expected rewards and any separate reward-value variance before confirming.
 4. Select **Import and match rewards**. If the available transactions changed, review the refreshed preview and make your choices again. Open **Needs review** for unmatched activity, potential or ambiguous matches, missing rules, and reward differences. The manual review page uses the same scoring, including for evidence saved before the transaction CSV was imported. A row left unmatched remains eligible for reconciliation when later imports add an exact match. **Advanced** retains structured reward and statement entry in the card’s program unit.
+
+### Chase clipboard formats and diagnostics
+
+Paste expanded details, compact single-line summaries, or a mix of these layouts. Fields may share a line or span lines, with whitespace, commas, semicolons, pipes or bullet separators. Merchant punctuation such as the comma in `PAPERCRAFT, INC.` is preserved. Dates use English month names and four-digit years. A multiplier may follow the year directly, as in `Dec 7, 20261.5x earn`. The parser accepts `x`, `X` and `×`, signed points or miles with thousands separators and decimals, and signed US dollar amounts for purchases and refunds. Recognized transfers, redemptions, bonuses and adjustments can omit the multiplier and dollar amount.
+
+`Current & pending activity` and `Posted activity` set the status for the following entries. Separate section headings keep their own clipboard pairing context. Known Chase interface labels and blank lines are skipped. A compact summary and expanded details consolidate when their fields agree and they have one unambiguous pairing within neighboring groups of the two layouts. The preview reports clipboard consolidation separately from evidence already imported. Identical rows in the same layout retain their separate occurrences for the existing review workflow. Full airline references are used in memory to distinguish clipboard representations that would share a mask. The preview and ledger use masked references.
+
+An incomplete, unsupported or conflicting entry blocks the preview. Errors identify the entry and input line or range, show a masked description when available, and explain the missing or conflicting field. If there are conflicting or ambiguous summary/detail pairs, check the activity in Chase and paste one display format for the affected entries. If the selected card expects a different rewards unit, use the correct card or paste the correct issuer activity. Use structured evidence for verified events that require manual classification or transcription.
 
 Rewards paste preview is read-only. Its signed confirmation covers the evidence fields and the offered matches, expires after 15 minutes, and is bound to the user and card. Confirmation recalculates matches under the card lock and revalidates the card’s points or miles unit. CSV confirmation also uses a signed preview bound to the user, card and batch. CSV previews expire after one hour. Confirmation checks the original filename result, destination card, any required acknowledgment, and current duplicate candidates. Mutations require a CSRF token and household membership, and private pages disable caching.
 
@@ -88,9 +96,10 @@ When a single card is selected, **Import transactions**, **Match rewards**, **Ca
 
 ## Local verification
 
-Run the full suite in an environment with the project requirements and pytest installed.
+Run the targeted Perkfolio suite and full regression suite with the project requirements and pytest installed.
 
 ```bash
+python -m pytest -q tests/test_perkfolio.py tests/test_perkfolio_accounting.py tests/test_perkfolio_chase_clipboard.py
 python -m pytest -q
 ```
 
@@ -164,9 +173,29 @@ Reload the staging web app from the PythonAnywhere Web tab, open `/perkfolio`, a
 
 For rollback, revert the Phase 1.2.1 application changes through a staging PR, fast-forward the staging checkout, and reload the staging web app. Both releases use the same schema. Keep the catalog and confirmed ledger data in place. Pending Phase 1.2.1 previews must be uploaded again under the restored version, which accepts the Card-column format. Reserve `--downgrade` for an unused, offline test database whose Perkfolio tables can be removed. It refuses to remove tables containing household or ledger data.
 
+### Chase clipboard parser release
+
+After the parser PR is approved and merged to `stage`, run the following in a PythonAnywhere Bash console. Use the source checkout and virtualenv shown in the **Web** tab for the staging app. This update uses the existing PR #54 schema and has no migration or catalog step.
+
+```bash
+(
+  set -euo pipefail
+  read -r -p 'Staging source directory: ' ROSTERDASH_STAGE_SOURCE
+  read -r -p 'Staging virtualenv directory: ' ROSTERDASH_STAGE_VENV
+  cd "$ROSTERDASH_STAGE_SOURCE"
+  test "$(git branch --show-current)" = stage
+  git fetch origin stage
+  git merge --ff-only origin/stage
+  "$ROSTERDASH_STAGE_VENV/bin/python" -m pytest -q tests/test_perkfolio.py tests/test_perkfolio_accounting.py tests/test_perkfolio_chase_clipboard.py
+  "$ROSTERDASH_STAGE_VENV/bin/python" -m pytest -q
+)
+```
+
+In the **Web** tab, reload the staging app after the tests pass. On a fresh United Explorer test card ending in **4567**, import `tests/fixtures/perkfolio/chase_pending_clipboard_transactions.csv` and paste `tests/fixtures/perkfolio/chase_pending_clipboard.txt` in **Match rewards**. Check for 30 representations, 15 consolidated pairs, 15 pending exact matches, $838.92 in purchases, and 973.32 observed miles. Confirm, paste again and verify the preview shows 15 already-imported entries. Confirm again and verify that the totals stay the same. Append an incomplete entry and verify that the error identifies its input lines and that confirmation is unavailable.
+
 ## Known limitations and assumptions
 
 - The Ink Unlimited and Freedom Unlimited Lyft promotions start with their January 1, 2026 versions as an initial assumption. The screenshot shows the rates and supplies no exact promotion dates. Sapphire Lyft and Peloton start on the supplied screenshot date, December 8, 2026. For earlier Sapphire transactions from those merchants, the calculation shows the applicable base/category components and flags the promotion for review. The four new Lyft/Peloton rules are open-ended pending verified end dates, which can be set on the relevant catalog rules. Ink Preferred retains its existing validated range.
 - United Explorer calculations before April 2, 2026 require review. The United category uses a United merchant prefix. A generic Travel category, including the supplied Southwest and Hertz examples, earns the base rate on United Explorer. Explicit hotel and restaurant categories qualify for their respective bonuses. Unknown categories use an estimated base rate, and a card-specific merchant override can supply better evidence.
-- The Chase text parser supports English month names with four-digit years, US dollar amounts, copied activity headings, and explicitly labeled points, miles, or rewards transfers and adjustments. Use structured evidence for unfamiliar layouts or account events and for transcribing screenshots. Each paste is limited to 100 entries and 32,000 characters.
+- The Chase text parser is limited to English month names, four-digit years, US dollar amount formats, and known Chase headings and activity types. Each paste is limited to 100 issuer observations and 32,000 characters. Identical or conflicting mixed-layout copies may require a new paste of one layout to establish which records are separate occurrences.
 - The issuer may use category spending caps and rounding that the available evidence cannot establish. Statement comparisons depend on CSV coverage and the supplied buckets. Household Activity currently reads the selected cards’ ledger in batches to calculate totals and reconcile statuses before slicing the page.

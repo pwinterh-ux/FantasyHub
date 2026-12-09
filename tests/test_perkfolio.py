@@ -353,7 +353,7 @@ Sep 8, 2026
 ])
 def test_chase_rewards_reports_malformed_entry(bad_block, message):
     with pytest.raises(InputError, match=rf"Chase rewards entry 2\. .*{message}"):
-        parse_rewards_text("Combine points\nNov 27, 2026\n-4,852 pts\n" + bad_block)
+        parse_rewards_text("Combine points\nNov 27, 2026\n-4,852 pts\nPosted activity\n" + bad_block)
 
 
 def test_chase_rewards_limits():
