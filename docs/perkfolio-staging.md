@@ -199,3 +199,51 @@ In the **Web** tab, reload the staging app after the tests pass. On a fresh Unit
 - United Explorer calculations before April 2, 2026 require review. The United category uses a United merchant prefix. A generic Travel category, including the supplied Southwest and Hertz examples, earns the base rate on United Explorer. Explicit hotel and restaurant categories qualify for their respective bonuses. Unknown categories use an estimated base rate, and a card-specific merchant override can supply better evidence.
 - The Chase text parser is limited to English month names, four-digit years, US dollar amount formats, and known Chase headings and activity types. Each paste is limited to 100 issuer observations and 32,000 characters. Identical or conflicting mixed-layout copies may require a new paste of one layout to establish which records are separate occurrences.
 - The issuer may use category spending caps and rounding that the available evidence cannot establish. Statement comparisons depend on CSV coverage and the supplied buckets. Household Activity currently reads the selected cards’ ledger in batches to calculate totals and reconcile statuses before slicing the page.
+
+## Standalone Perkfolio shell and overview
+
+The RosterDash header still opens `/perkfolio` using the same signed-in session. The overview provides a household and member filter at `/perkfolio/overview`. **Cards**, **Activity**, and **Rewards** are in the main navigation. **Imports & review** opens the card-specific upload, reward matching and rule workflows. The account menu links to household settings and back to RosterDash. Existing card and import URLs continue to work. Saved activity URLs such as `/perkfolio?household=1&card=2` still open Activity, which also has a dedicated `/perkfolio/activity` URL.
+
+All Perkfolio pages use `templates/perkfolio/base.html` with scoped local assets and shared Jinja components. The destination registry in `perkfolio/navigation.py` defines active sections by Flask endpoint. Welcome offer progress has a reusable component in `_ui.html` for use once structured offer data is available. The existing free-text welcome offer field is still editable on the card form.
+
+### How the overview calculates its figures
+
+- Rewards use the latest recorded issuer observation or saved legacy balance for each effective rewards account. An explicit issuer observation takes precedence over a legacy balance on the same date. Shared entries count once per program. A superseded observation is excluded. If an account has no recorded balance, Perkfolio reports it as missing. Balances older than 30 days are flagged, and posted, available, or legacy scope is identified on the Rewards page. A program total can include different recorded scopes for its constituent accounts.
+- Net purchase spending reverses the issuer transaction sign so purchases add to spend and refunds reduce it. It uses transaction dates from the first day of the application server's calendar month through today, inclusive. Payments, fees and reward account movements are excluded. Imports can be incomplete, so there is no prior-month comparison. Import dates use stored successful confirmation timestamps in UTC.
+- Purchase rewards use the same transaction period as spending. Per program, matched issuer observations and expected rewards on other transactions appear separately. Matched pending issuer evidence has its own amount. Unmatched purchase and refund evidence appears as a separate review count and is excluded from earnings, along with transfers, redemptions, bonuses and other account activity.
+- The overview uses read-only ledger queries. Missing imports leave spending and earnings unreported, and balances come from recorded snapshots. Card links open existing management forms, and **Record balance** writes through the existing balance observation service for the selected account.
+- Structured welcome tracking, benefit alerts, a full spending analysis page, owned-card recommendations, transfer and redemption tools, and additional issuer import adapters are deferred.
+
+### PythonAnywhere staging
+
+After review and merge to `stage`, use the existing source checkout and the staging virtualenv shown in PythonAnywhere’s **Web** tab. The release uses the existing schema, catalog and deployment configuration.
+
+```bash
+(
+  set -euo pipefail
+  cd ~/rosterdash-stage
+  test "$(git branch --show-current)" = stage
+  git fetch origin stage
+  git merge --ff-only origin/stage
+
+  read -r -p 'Staging virtualenv directory: ' PERKFOLIO_STAGE_VENV
+  PERKFOLIO_TEST_DIR=$(mktemp -d "${TMPDIR:-/tmp}/perkfolio-pytest.XXXXXXXX")
+  trap 'rm -rf -- "$PERKFOLIO_TEST_DIR"' EXIT
+  "$PERKFOLIO_STAGE_VENV/bin/python" -m pytest -q -p no:cacheprovider \
+    -o tmp_path_retention_count=0 -o tmp_path_retention_policy=none \
+    --basetemp "$PERKFOLIO_TEST_DIR/targeted" tests/test_perkfolio.py \
+    tests/test_perkfolio_accounting.py tests/test_perkfolio_chase_clipboard.py tests/test_perkfolio_overview.py
+  rm -rf -- "$PERKFOLIO_TEST_DIR/targeted"
+  "$PERKFOLIO_STAGE_VENV/bin/python" -m pytest -q -p no:cacheprovider \
+    -o tmp_path_retention_count=0 -o tmp_path_retention_policy=none \
+    --basetemp "$PERKFOLIO_TEST_DIR/full"
+)
+```
+
+After the suites pass, reload the staging app from the **Web** tab. Open Perkfolio from the signed-in RosterDash header, check both member scopes and distinct points and miles balances, and verify an existing card deep link. Upload a CSV and test its preview and confirmation. Paste rewards, check the proposed matches, confirm them, and check that a repeat paste reports duplicates. On mobile, verify the navigation and scroll the preview table within its own region. Use synthetic data for browser captures.
+
+To roll back, revert the shell PR through a staging PR and reload the existing app. Keep confirmed transactions, evidence and balance observations in the existing database.
+
+### Browser captures
+
+The review captures use a separate synthetic household with two owners, multiple Chase products, a shared points account, and a separate United MileagePlus account. [Desktop overview](perkfolio-review/overview-desktop.webp) · [Mobile overview](perkfolio-review/overview-mobile.webp) · [Card inventory](perkfolio-review/cards.webp) · [Activity](perkfolio-review/activity.webp) · [Rewards preview](perkfolio-review/rewards-preview.webp)

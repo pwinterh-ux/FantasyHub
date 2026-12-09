@@ -24,7 +24,8 @@ from .models import (
     ImportBatch, ObservedReward, ProductVersion, ReconciliationCycle, RewardAccount, RewardMatch,
     utcnow,
 )
-from .services import activity, discrepancies, imports, reconciliation, reward_accounts, rule_review
+from .navigation import navigation
+from .services import activity, discrepancies, imports, overview as portfolio, reconciliation, reward_accounts, rule_review
 from .services.reward_engine import CATEGORIES, COMMON_RATES, recalculate
 from .validation import (
     EVIDENCE_KINDS, MAX_EVIDENCE_ROWS, MAX_EVIDENCE_TEXT, RATE, REWARD_TRANSACTION_KINDS,
@@ -37,6 +38,12 @@ REWARD_PREVIEW_FIELDS = ("activity_date", "description", "kind", "amount", "poin
 REWARD_PREVIEW_MAX_AGE = 15 * 60
 REWARD_PREVIEW_MATCH_REASON = "Confirmed during rewards import preview."
 ACTIVITY_PAGE_SIZE = 40
+LEGACY_ACTIVITY_ARGS = {"household", "card", "owner", "program", "kind", "status", "page"}
+PAGE_ERRORS = {
+    400: ("Check your request", "The request could not be processed. Check the filters or return to your overview."),
+    403: ("Request blocked", "Reload the page and try again."),
+    404: ("Page unavailable", "This page could not be found in your portfolio."),
+}
 
 
 @perkfolio_bp.before_request
@@ -60,7 +67,8 @@ def private_response(response):
 
 @perkfolio_bp.context_processor
 def template_context():
-    return {"token": csrf_token(CSRF_KEY), "status_labels": reconciliation.STATUS_LABELS,
+    return {"token": csrf_token(CSRF_KEY), "pf_navigation": navigation,
+            "status_labels": reconciliation.STATUS_LABELS,
             "match_labels": reconciliation.MATCH_LABELS,
             "cause_labels": reconciliation.REVIEW_CAUSES | discrepancies.CAUSE_LABELS,
             "reward_transaction_kinds": REWARD_TRANSACTION_KINDS, "evidence_kinds": EVIDENCE_KINDS}
@@ -85,6 +93,27 @@ def input_error(error):
     if request.path.startswith("/perkfolio/api/"):
         return jsonify(error=str(error)), 409 if isinstance(error, rule_review.StaleImpact) else 400
     return render_template("perkfolio/error.html", message=str(error)), 400
+
+
+@perkfolio_bp.errorhandler(400)
+@perkfolio_bp.errorhandler(403)
+@perkfolio_bp.errorhandler(404)
+def page_error(error):
+    if not getattr(g, "perkfolio_actor", None) or request.path.startswith("/perkfolio/api/"):
+        return error
+    title, message = PAGE_ERRORS[error.code]
+    return render_template("perkfolio/error.html", title=title, message=message), error.code
+
+
+@perkfolio_bp.app_template_filter("perkfolio_date")
+def format_date(value):
+    return f"{value:%b} {value.day}, {value.year}"
+
+
+@perkfolio_bp.app_template_filter("perkfolio_money")
+def format_money(value, signed=False):
+    prefix = "−" if value < 0 else "+" if signed and value > 0 else ""
+    return f"{prefix}${abs(value):,.2f}"
 
 
 def _field(name):
@@ -163,33 +192,119 @@ def _household_cards(household_id):
     ).order_by(CardProduct.issuer, CardProduct.name, HouseholdMember.name, HouseholdCard.last_four, HouseholdCard.id)
 
 
+def _selected_household(household_id):
+    households = _households().order_by(Household.name, Household.id).all()
+    if household_id is None:
+        return households, next(iter(households), None)
+    household = next((item for item in households if item.id == household_id), None)
+    if household is None:
+        abort(404)
+    return households, household
+
+
+def _portfolio_scope():
+    households, household = _selected_household(_activity_id("household"))
+    members = _card_members(household.id).all() if household else []
+    owner_id = _activity_id("owner")
+    owner = next((member for member in members if member.id == owner_id), None)
+    if owner_id is not None and owner is None:
+        abort(404)
+    return households, household, members, owner
+
+
+def _portfolio_cards(household, owner):
+    if household is None:
+        return []
+    query = _household_cards(household.id)
+    return query.filter(HouseholdCard.owner_id == owner.id).all() if owner else query.all()
+
+
+@perkfolio_bp.get("", strict_slashes=False)
+def index():
+    if LEGACY_ACTIVITY_ARGS.intersection(request.args):
+        return activity_page()
+    return overview()
+
+
+@perkfolio_bp.get("/overview")
+def overview():
+    households, household, members, owner = _portfolio_scope()
+    cards = _portfolio_cards(household, owner)
+    today = date.today()
+    data = portfolio.build(cards, today)
+    return render_template(
+        "perkfolio/overview.html", households=households, household=household, members=members, owner=owner,
+        cards=cards, cards_by_id={card.id: card for card in cards}, overview=data, today=today,
+        balance_max_age=portfolio.BALANCE_MAX_AGE,
+    )
+
+
+@perkfolio_bp.get("/rewards")
+def rewards():
+    households, household, _, owner = _portfolio_scope()
+    cards = _portfolio_cards(household, owner)
+    balances = portfolio.current_balances(cards, date.today())
+    return render_template("perkfolio/rewards.html", households=households, household=household, owner=owner,
+                           programs=portfolio.group_balances(cards, balances), balance_max_age=portfolio.BALANCE_MAX_AGE)
+
+
+@perkfolio_bp.route("/cards/<int:card_id>/reward-balance", methods=["GET", "POST"])
+def record_reward_balance(card_id):
+    card = _card(card_id, write=request.method == "POST")
+    error = None
+    values = {}
+    if request.method == "POST":
+        values = {field: _field(field) for field in ("balance", "observed_on", "scope")}
+        try:
+            account = reward_accounts.account_for_card(card)
+            reward_accounts.record_balance(
+                account, decimal_input(values["balance"], "issuer balance"),
+                iso_date(values["observed_on"], "balance date"), values["scope"], g.perkfolio_actor,
+            )
+            return _save("Reward balance recorded.", url_for("perkfolio.rewards", household=card.household_id))
+        except InputError as problem:
+            db.session.rollback()
+            error = str(problem)
+    current = portfolio.current_balances([card], date.today()).get(card.id)
+    return render_template("perkfolio/reward_balance.html", card=card, values=values, current=current,
+                           scopes=sorted(reward_accounts.SCOPES), error=error), 400 if error else 200
+
+
+@perkfolio_bp.get("/imports")
+def imports_review():
+    households, household, _, owner = _portfolio_scope()
+    cards = _portfolio_cards(household, owner)
+    return render_template("perkfolio/imports_review.html", households=households, household=household, owner=owner,
+                           cards=cards, freshness=portfolio.card_freshness(cards), unmatched=portfolio.unmatched_evidence(cards),
+                           importers={card.id: adapters_for(card.product) for card in cards})
+
+
 @perkfolio_bp.get("/cards")
 def cards():
-    households = _households().order_by(Household.name, Household.id).all()
-    household_id = _activity_id("household")
-    household = _household(household_id) if household_id is not None else next(iter(households), None)
+    households, household = _selected_household(_activity_id("household"))
     entries = []
     if household:
         recent = aliased(ImportBatch)
         latest_id = select(recent.id).where(
             recent.card_id == HouseholdCard.id, recent.state == "confirmed",
         ).order_by(recent.confirmed_at.desc(), recent.id.desc()).limit(1).correlate(HouseholdCard).scalar_subquery()
-        entries = _household_cards(household.id).options(joinedload(HouseholdCard.reward_account)).outerjoin(
+        entries = _household_cards(household.id).outerjoin(
             ImportBatch, ImportBatch.id == latest_id,
         ).add_entity(ImportBatch).all()
     return render_template("perkfolio/cards.html", household=household, households=households, entries=entries,
-                           importers={card.id: adapters_for(card.product) for card, _ in entries})
+                           importers={card.id: adapters_for(card.product) for card, _ in entries},
+                           balances=portfolio.current_balances([card for card, _ in entries], date.today()))
 
 
-@perkfolio_bp.get("", strict_slashes=False)
-def index():
-    households = _households().order_by(Household.name, Household.id).all()
+@perkfolio_bp.get("/activity")
+def activity_page():
     household_id, card_id, owner_id = (_activity_id(key) for key in ("household", "card", "owner"))
     if household_id is None and card_id is not None:
         household_id = _card(card_id).household_id
-    household = _household(household_id) if household_id is not None else next(iter(households), None)
+    households, household = _selected_household(household_id)
     if household is None:
-        return render_template("perkfolio/activity.html", households=households, household=None)
+        return render_template("perkfolio/activity.html", households=households, household=None,
+                               nav_endpoint="perkfolio.activity_page")
 
     cards = _household_cards(household.id).all()
     members = HouseholdMember.query.filter_by(household_id=household.id).order_by(HouseholdMember.name).all()
@@ -230,6 +345,7 @@ def index():
         programs=sorted(programs_by_code.values(), key=lambda program: program.name), batches=batches,
         rows=rows[start:end], summaries=summaries, page=page, next_page=end < len(rows), filters=filters,
         activity_kinds=activity.ACTIVITY_KINDS, activity_statuses=activity.STATUS_LABELS,
+        nav_endpoint="perkfolio.activity_page",
     )
 
 
@@ -243,7 +359,7 @@ def add_household():
         HouseholdUser(household_id=household.id, user_id=g.perkfolio_actor),
         HouseholdMember(household_id=household.id, name=member_name),
     ])
-    return _save("Household created.", url_for("perkfolio.index", household=household.id))
+    return _save("Household created.", url_for("perkfolio.overview", household=household.id))
 
 
 @perkfolio_bp.route("/households/<int:household_id>", methods=["GET", "POST"])

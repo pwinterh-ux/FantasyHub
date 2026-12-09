@@ -1,0 +1,35 @@
+{% extends "perkfolio/base.html" %}
+{% from "perkfolio/_ui.html" import card_identity, empty_state, household_switch %}
+{% block pf_title %}Imports & review{% endblock %}
+{% block panel %}
+<header class="pf-top">
+  <div><h1>Imports &amp; review</h1>{% if household %}<p class="pf-subtitle">{{ household.name }}{% if owner %} · {{ owner.name }}{% endif %}</p>{% endif %}</div>
+</header>
+{{ household_switch(households, household, 'perkfolio.imports_review') }}
+<section class="pf-panel pf-detail-panel" aria-label="Card imports and review">
+  {% if cards %}
+  <ul class="pf-work-list pf-import-list">
+    {% for card in cards %}
+    {% set dates = freshness[card.id] %}
+    <li>
+      {{ card_identity(card, url_for('perkfolio.edit_card', card_id=card.id)) }}
+      <div class="pf-work-meta">
+        {% if dates.imported_at %}<p>Last imported {{ dates.imported_at.date()|perkfolio_date }}</p>
+        {% elif dates.transaction_on %}<p>Latest transaction {{ dates.transaction_on|perkfolio_date }}</p>
+        {% else %}<p>No transactions imported</p>{% endif %}
+        {% if dates.rewards_on %}<p>Latest issuer activity {{ dates.rewards_on|perkfolio_date }}</p>
+        {% else %}<p>No rewards activity imported</p>{% endif %}
+      </div>
+      <div class="pf-actions">
+        {% if importers[card.id] %}<a class="pf-button pf-secondary" href="{{ url_for('perkfolio.import_activity', card_id=card.id) }}">Import CSV</a>{% endif %}
+        <a class="pf-link" href="{{ url_for('perkfolio.reconcile', card_id=card.id, _anchor='matches' if unmatched.get(card.id) else none) }}">{{ 'Review ' ~ unmatched[card.id] ~ ' unmatched' if unmatched.get(card.id) else 'Match rewards' }}</a>
+        <a class="pf-link" href="{{ url_for('perkfolio.card_rules', card_id=card.id) }}">Card rules</a>
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  {{ empty_state('No cards to import for this selection.', url_for('perkfolio.cards', household=household.id) if household else url_for('perkfolio.index'), 'View cards' if household else 'Set up your household') }}
+  {% endif %}
+</section>
+{% endblock %}

@@ -37,10 +37,14 @@ def account_for_card(card, *, lock=False):
     return account
 
 
+def effective_account_id():
+    return db.func.coalesce(RewardAccountLink.account_id, HouseholdCard.reward_account_id)
+
+
 def cards_feeding(account):
     return HouseholdCard.query.outerjoin(RewardAccountLink, RewardAccountLink.card_id == HouseholdCard.id).filter(
         HouseholdCard.household_id == account.household_id, HouseholdCard.owner_id == account.owner_id,
-        db.func.coalesce(RewardAccountLink.account_id, HouseholdCard.reward_account_id) == account.id,
+        effective_account_id() == account.id,
     )
 
 
@@ -94,15 +98,22 @@ def record_balance(account, balance, observed_on, scope, actor_id, *, observed_a
     return entry
 
 
+def active_balance(balance):
+    newer = aliased(RewardBalance)
+    return ~exists().where(newer.supersedes_id == balance.id)
+
+
+def balance_order(balance):
+    return (balance.observed_on.desc(), balance.day_end.desc(), balance.observed_at.desc(), balance.id.desc())
+
+
 def balance_history(account, *, scope=None, active_only=False):
     balances = RewardBalance.query.filter_by(account_id=account.id, household_id=account.household_id)
     if scope:
         balances = balances.filter_by(scope=scope)
     if active_only:
-        newer = aliased(RewardBalance)
-        balances = balances.filter(~exists().where(newer.supersedes_id == RewardBalance.id))
-    return balances.order_by(RewardBalance.observed_on.desc(), RewardBalance.day_end.desc(), RewardBalance.observed_at.desc(),
-                             RewardBalance.id.desc())
+        balances = balances.filter(active_balance(RewardBalance))
+    return balances.order_by(*balance_order(RewardBalance))
 
 
 def latest_balance(account, scope=None):

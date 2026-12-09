@@ -1,9 +1,9 @@
-{% extends "perkfolio/layout.html" %}
+{% extends "perkfolio/base.html" %}
 {% from "perkfolio/_ui.html" import csrf %}
 {% block pf_title %}Household{% endblock %}
 {% block panel %}
 <header class="pf-top">
-  <div><p class="pf-product">Perkfolio</p><h1>{{ household.name }}</h1><p class="pf-subtitle">Household members and RosterDash access</p></div>
+  <div><h1>{{ household.name }}</h1><p class="pf-subtitle">Household members and RosterDash access</p></div>
   <a class="pf-button pf-secondary" href="{{ url_for('perkfolio.index', household=household.id) }}">Back to activity</a>
 </header>
 <div class="pf-two">

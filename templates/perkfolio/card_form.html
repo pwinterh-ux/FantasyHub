@@ -1,10 +1,13 @@
-{% extends "perkfolio/layout.html" %}
+{% extends "perkfolio/base.html" %}
 {% from "perkfolio/_ui.html" import csrf, rule_versions %}
 {% from "perkfolio/_card_fields.html" import card_fields %}
 {% block pf_title %}Add a card{% endblock %}
+{% block pf_scripts %}
+<script defer src="{{ url_for('static', filename='js/perkfolio/card-form.js') }}"></script>
+{% endblock %}
 {% block panel %}
 <header class="pf-top">
-  <div><p class="pf-product">Perkfolio</p><h1>Add a card</h1><p class="pf-subtitle">{{ household.name }}</p></div>
+  <div><h1>Add a card</h1><p class="pf-subtitle">{{ household.name }}</p></div>
   <a class="pf-button pf-secondary" href="{{ url_for('perkfolio.index', household=household.id) }}">Back to activity</a>
 </header>
 {% if products %}
@@ -33,6 +36,6 @@
   <label class="pf-check"><input type="checkbox" name="accept_rules" value="yes" required> I confirm these catalog rules for this card.</label>
   <button class="pf-button">Add card</button>
 </form>
-<script defer src="{{ url_for('static', filename='js/perkfolio/card-form.js') }}"></script>
+
 {% else %}<p class="pf-empty">The card catalog is unavailable. Ask the staging operator to run the Perkfolio migration.</p>{% endif %}
 {% endblock %}

@@ -1,10 +1,10 @@
-{% extends "perkfolio/layout.html" %}
+{% extends "perkfolio/base.html" %}
 {% from "perkfolio/_ui.html" import card_actions %}
 {% block pf_title %}Manage cards{% endblock %}
 {% block panel %}
 <header class="pf-top">
   <div>
-    <p class="pf-product">Perkfolio</p>
+
     <h1>Manage cards</h1>
     {% if household %}<p class="pf-subtitle">{{ household.name }}</p>{% endif %}
   </div>
@@ -16,7 +16,7 @@
   {% endif %}
 </header>
 {% if household %}
-  <a class="pf-link" href="{{ url_for('perkfolio.index', household=household.id) }}">Back to household activity</a>
+  <a class="pf-link" href="{{ url_for('perkfolio.activity_page', household=household.id) }}">View household activity</a>
   {% if households|length > 1 %}
   <form class="pf-toolbar" method="get" aria-label="Select household">
     <label>Household<select name="household">
@@ -33,12 +33,14 @@
       <h2 id="card-{{ card.id }}">{{ card.product.name }} · •••• {{ card.last_four }}</h2>
       <p class="pf-muted">{{ card.owner.name }} · {{ program.name }} ({{ program.unit }})</p>
       <dl>
-        {% if card.reward_account.balance is not none %}
-        <div><dt>Reward balance</dt><dd>{{ card.reward_account.balance|perkfolio_number }} {{ program.unit }}{% if card.reward_account.balance_as_of %} · as of {{ card.reward_account.balance_as_of }}{% endif %}</dd></div>
-        {% endif %}
+        {% set balance = balances.get(card.id) %}
+        <div><dt>Reward balance</dt><dd>
+          {% if balance and balance.amount is not none %}{{ balance.amount|perkfolio_number }} {{ program.unit }}{% if balance.shared %} shared{% endif %}{% if balance.updated_on %} · as of {{ balance.updated_on|perkfolio_date }}{% endif %}
+          {% else %}No balance recorded{% endif %}
+        </dd></div>
         <div><dt>Transaction importer</dt><dd>{{ adapter.transaction_label if adapter else "Unavailable" }}</dd></div>
         <div><dt>Rewards text importer</dt><dd>{{ adapter.rewards_label if adapter else "Unavailable" }}</dd></div>
-        <div><dt>Recent import</dt><dd>{% if latest %}Confirmed · {{ latest.imported_count }} rows{% if latest.confirmed_at %} · {{ latest.confirmed_at.date() }}{% endif %}{% else %}No confirmed imports{% endif %}</dd></div>
+        <div><dt>Recent import</dt><dd>{% if latest %}Confirmed · {{ latest.imported_count }} {{ 'row' if latest.imported_count == 1 else 'rows' }}{% if latest.confirmed_at %} · {{ latest.confirmed_at.date() }}{% endif %}{% else %}No confirmed imports{% endif %}</dd></div>
       </dl>
       {{ card_actions(card, 'management') }}
     </article>
@@ -48,6 +50,6 @@
   </div>
 {% else %}
   <p class="pf-section pf-section-footer">Create a household to add and manage cards.</p>
-  <a class="pf-link" href="{{ url_for('perkfolio.index') }}">Back to Activity</a>
+  <a class="pf-link" href="{{ url_for('perkfolio.index') }}">Set up your household</a>
 {% endif %}
 {% endblock %}

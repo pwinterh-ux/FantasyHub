@@ -1,0 +1,189 @@
+{% extends "perkfolio/base.html" %}
+{% from "perkfolio/_ui.html" import balance_date, card_identity, csrf, empty_state, household_switch, program_mark, section_heading %}
+{% block panel %}
+<header class="pf-top pf-overview-top">
+  <div>
+    <h1>Portfolio overview</h1>
+    {% if household %}<p class="pf-subtitle">{{ household.name }} <span aria-hidden="true">·</span> {{ cards|length }} {{ 'card' if cards|length == 1 else 'cards' }}</p>{% endif %}
+  </div>
+  {% if household %}
+  <form class="pf-toolbar pf-member-filter" method="get" action="{{ url_for('perkfolio.overview') }}" aria-label="Filter portfolio by member">
+    <input type="hidden" name="household" value="{{ household.id }}">
+    <label>Household member
+      <select name="owner">
+        <option value="">All members</option>
+        {% for member in members %}<option value="{{ member.id }}"{% if owner and owner.id == member.id %} selected{% endif %}>{{ member.name }}</option>{% endfor %}
+      </select>
+    </label>
+    <button class="pf-button pf-secondary">Apply</button>
+  </form>
+  {% endif %}
+</header>
+
+{% if not household %}
+<section class="pf-section pf-form-card">
+  <h2>Create a household</h2>
+  <p>Add a household to organize cards, balances and imports by owner.</p>
+  <form method="post" action="{{ url_for('perkfolio.add_household') }}" class="pf-form">
+    {{ csrf(token) }}
+    <label>Household name<input name="name" maxlength="100" required autocomplete="off"></label>
+    <label>Your display name<input name="member" maxlength="100" required autocomplete="name"></label>
+    <button class="pf-button">Create household</button>
+  </form>
+</section>
+{% else %}
+{{ household_switch(households, household, 'perkfolio.overview') }}
+{% set owner_id = owner.id if owner else none %}
+{% set rewards_url = url_for('perkfolio.rewards', household=household.id, owner=owner_id) %}
+{% set activity_url = url_for('perkfolio.activity_page', household=household.id, owner=owner_id) %}
+{% set imports_url = url_for('perkfolio.imports_review', household=household.id, owner=owner_id) %}
+{% set cards_url = url_for('perkfolio.cards', household=household.id) %}
+{% set add_card_url = url_for('perkfolio.add_card', household_id=household.id) %}
+<div class="pf-overview-grid">
+  <section class="pf-panel pf-balance-panel" aria-labelledby="portfolio-balances">
+    {{ section_heading('portfolio-balances', 'Reward balances', rewards_url, 'Manage balances') }}
+    {% if overview.balances %}
+    <ul class="pf-balance-list">
+      {% for entry in overview.balances %}
+      <li>
+        {{ program_mark(entry.program) }}
+        <div class="pf-program-copy">
+          <h3>{{ entry.program.name }}</h3>
+          {% if entry.updated_on %}<p>Latest as of {{ balance_date(entry) }}</p>{% endif %}
+          {% if entry.missing or entry.stale or entry.undated %}
+          <p class="pf-balance-note">
+            {% if entry.missing %}{{ entry.missing }} {{ 'account' if entry.missing == 1 else 'accounts' }} without a balance{% endif %}
+            {% if entry.stale %}{% if entry.missing %} · {% endif %}{{ entry.stale }} over {{ balance_max_age }} days old{% endif %}
+            {% if entry.undated %}{% if entry.missing or entry.stale %} · {% endif %}{{ entry.undated }} without a date{% endif %}
+          </p>
+          {% endif %}
+        </div>
+        <div class="pf-balance-value">
+          {% if entry.total is not none %}<strong>{{ entry.total|perkfolio_number }}</strong><small>{{ entry.program.unit }}</small>
+          {% else %}<span>Balance unavailable</span>{% endif %}
+        </div>
+      </li>
+      {% endfor %}
+    </ul>
+    <p class="pf-panel-note">Each total uses the latest recorded balance for each account in that program.</p>
+    {% else %}
+    {{ empty_state('Add a card to record a reward balance.' if not cards and not owner else 'No reward accounts for this selection.', add_card_url if not owner else none, 'Add a card') }}
+    {% endif %}
+  </section>
+
+  <section class="pf-panel pf-spending-panel" aria-labelledby="portfolio-spending">
+    {{ section_heading('portfolio-spending', 'Spending snapshot') }}
+    <p class="pf-period">{{ today.strftime('%B %Y') }}</p>
+    {% if overview.spending is not none %}
+    <p class="pf-spending-value">{{ overview.spending|perkfolio_money }}</p>
+    <p class="pf-spending-detail">Net purchase spending · {{ overview.purchases }} {{ 'purchase' if overview.purchases == 1 else 'purchases' }} · {{ overview.refunds }} {{ 'refund' if overview.refunds == 1 else 'refunds' }}</p>
+    {% else %}<p class="pf-spending-empty">No purchases or refunds imported this month.</p>{% endif %}
+    <div class="pf-spending-freshness">
+      <p>Imported transactions only, grouped by transaction date.</p>
+      {% if overview.last_transaction %}<p>Latest transaction <time datetime="{{ overview.last_transaction }}">{{ overview.last_transaction|perkfolio_date }}</time></p>
+      {% elif cards %}<p>No card transactions imported.</p>{% endif %}
+      {% if cards %}<a class="pf-link" href="{{ imports_url }}">Go to imports <span aria-hidden="true">→</span></a>{% endif %}
+    </div>
+  </section>
+
+  <div class="pf-overview-column">
+    <section class="pf-panel pf-activity-panel" aria-labelledby="portfolio-recent">
+      {{ section_heading('portfolio-recent', 'Recent activity', activity_url, 'View all activity') }}
+      {% if overview.recent %}
+      <div class="pf-recent-labels" aria-hidden="true"><span>Merchant / card</span><span>Amount</span><span>Rewards</span></div>
+      <ul class="pf-recent-list">
+        {% for row, expected, reported, posting in overview.recent %}
+        {% set card = cards_by_id[row.card_id] %}
+        <li>
+          <div class="pf-recent-merchant">
+            <strong>{{ row.description|perkfolio_mask_ticket }}</strong>
+            <small><time datetime="{{ row.transaction_date }}">{{ row.transaction_date|perkfolio_date }}</time> · {{ card.product.name }} · {{ card.owner.name }}</small>
+          </div>
+          <span class="pf-recent-amount{% if row.kind == 'refund' %} pf-refund{% endif %}">
+            {{ row.original_amount|perkfolio_money(signed=true) }}<small>{{ row.kind|capitalize }}</small>
+          </span>
+          <span class="pf-recent-reward">
+            {% if reported is not none %}
+            {{ reported|perkfolio_number }} <span>{{ card.product.program.unit }}</span><small>{{ 'Issuer pending' if posting == 'pending' else 'Issuer-reported' }}</small>
+            {% elif expected is not none %}
+            {{ expected|perkfolio_number }} <span>{{ card.product.program.unit }}</span><small>Expected</small>
+            {% else %}<small>Reward unavailable</small>{% endif %}
+          </span>
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      {{ empty_state('No imported purchases or refunds for this selection.') }}
+      {% endif %}
+    </section>
+
+    <section class="pf-panel pf-earnings-panel" aria-labelledby="portfolio-earnings">
+      {{ section_heading('portfolio-earnings', 'Purchase rewards this month') }}
+      {% for item in overview.earnings %}
+      <div class="pf-earning-row">
+        <h3>{{ item.name }}</h3>
+        <dl>
+          <div><dt>Issuer-reported</dt><dd>{% if item.reported is not none %}{{ item.reported|perkfolio_number }} {{ item.unit }}{% else %}—{% endif %}</dd></div>
+          <div><dt>Expected only</dt><dd>{% if item.expected is not none %}{{ item.expected|perkfolio_number }} {{ item.unit }}{% else %}—{% endif %}</dd></div>
+          {% if item.pending is not none %}<div><dt>Issuer pending</dt><dd>{{ item.pending|perkfolio_number }} {{ item.unit }}</dd></div>{% endif %}
+        </dl>
+      </div>
+      {% else %}
+      {{ empty_state('No purchase rewards available for this month.') }}
+      {% endfor %}
+      {% if overview.earnings %}<p class="pf-panel-note">Matched issuer rewards and estimates for other transactions are shown separately. Refunds reduce their respective totals.</p>{% endif %}
+    </section>
+  </div>
+
+  <div class="pf-overview-column">
+    <section class="pf-panel pf-owned-panel" aria-labelledby="portfolio-cards">
+      {{ section_heading('portfolio-cards', 'Owned cards', cards_url, 'Manage cards') }}
+      {% if cards %}
+      <ul class="pf-owned-list">
+        {% for card in cards %}
+        {% set balance = overview.card_balances.get(card.id) %}
+        {% set freshness = overview.freshness[card.id] %}
+        <li>
+          {{ card_identity(card, url_for('perkfolio.edit_card', card_id=card.id)) }}
+          <div class="pf-owned-meta">
+            <p>{{ card.product.program.name }}{% if balance and balance.amount is not none %} · {{ balance.amount|perkfolio_number }} {{ card.product.program.unit }}{% if balance.shared %} shared{% endif %}{% endif %}</p>
+            {% if freshness.imported_at %}<p>Last imported <time datetime="{{ freshness.imported_at.date() }}">{{ freshness.imported_at.date()|perkfolio_date }}</time></p>
+            {% elif freshness.transaction_on %}<p>Latest transaction {{ freshness.transaction_on|perkfolio_date }}</p>
+            {% else %}<p>No transactions imported</p>{% endif %}
+          </div>
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      {{ empty_state('No owned cards for this selection.' if owner else 'This household has no cards yet.', add_card_url, 'Add a card') }}
+      {% endif %}
+    </section>
+
+    <section class="pf-panel pf-attention-panel" aria-labelledby="portfolio-attention">
+      {{ section_heading('portfolio-attention', 'Needs attention') }}
+      {% set missing = overview.balances|sum(attribute='missing') %}
+      {% set unmatched_count = overview.unmatched.values()|sum %}
+      {% set readiness = namespace(unimported=0) %}
+      {% for item in overview.freshness.values() %}
+        {% if not item.transaction_on and not item.imported_at %}{% set readiness.unimported = readiness.unimported + 1 %}{% endif %}
+      {% endfor %}
+      {% if missing or unmatched_count or readiness.unimported %}
+      <ul class="pf-attention-list">
+        {% if unmatched_count %}
+        <li><a href="{{ imports_url }}"><span><strong>{{ unmatched_count }} unmatched {{ 'reward' if unmatched_count == 1 else 'rewards' }}</strong><small>Review issuer evidence for purchases and refunds.</small></span><span aria-hidden="true">→</span></a></li>
+        {% endif %}
+        {% if missing %}
+        <li><a href="{{ rewards_url }}"><span><strong>{{ missing }} {{ 'account needs' if missing == 1 else 'accounts need' }} a balance</strong><small>Record the latest figures from your issuer.</small></span><span aria-hidden="true">→</span></a></li>
+        {% endif %}
+        {% if readiness.unimported %}
+        <li><a href="{{ imports_url }}"><span><strong>{{ readiness.unimported }} {{ 'card has' if readiness.unimported == 1 else 'cards have' }} no transaction imports</strong><small>Import a CSV to add card activity.</small></span><span aria-hidden="true">→</span></a></li>
+        {% endif %}
+      </ul>
+      {% else %}
+      {{ empty_state('No open items on this overview.' if cards else 'Import card activity to see review items.') }}
+      {% endif %}
+    </section>
+  </div>
+</div>
+{% endif %}
+{% endblock %}
