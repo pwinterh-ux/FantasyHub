@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Perkfolio Connect</title>
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="popup.js"></script>
+  </head>
+  <body>
+    <header>
+      <img src="mark.svg" width="34" height="34" alt="" /><strong>perkfolio<span>.</span></strong
+      ><span class="product">Connect</span>
+    </header>
+    <nav aria-label="Workspace">
+      <button id="captureTab" aria-pressed="true">Capture</button
+      ><button id="reviewTab" aria-pressed="false">Session <span id="count">0</span></button>
+    </nav>
+    <main>
+      <section id="intake">
+        <h1>Capture rewards</h1>
+        <p class="intro">Choose a sample or supply your own rewards content.</p>
+        <div class="panel">
+          <label for="sample">Sample dataset</label
+          ><select id="sample">
+            <option value="">Choose a fixture…</option>
+          </select>
+          <details id="custom">
+            <summary>Paste content or open a file</summary>
+            <label for="raw">Rewards HTML or activity text</label
+            ><textarea
+              id="raw"
+              rows="4"
+              placeholder="Paste the visible rewards activity or a sanitized HTML fragment"
+            ></textarea>
+            <input type="file" id="file" accept=".html,.htm,.txt,text/plain,text/html" /><button
+              id="preview"
+              class="secondary"
+            >
+              Preview content
+            </button>
+          </details>
+        </div>
+        <div id="classification" hidden>
+          <h2 id="pageName"></h2>
+          <div id="contexts"></div>
+          <button id="save" class="primary">Capture</button>
+        </div>
+      </section>
+      <section id="review" hidden>
+        <h1>Capture session</h1>
+        <p id="sessionInfo" class="intro"></p>
+        <div id="cardReview"></div>
+        <section class="panel" id="exportPanel">
+          <h2>Export</h2>
+          <label for="scope">Include</label
+          ><select id="scope"></select>
+          <div class="actions">
+            <button id="downloadJson" class="primary">Download JSON</button
+            ><button id="copyJson">Copy JSON</button>
+          </div>
+          <div class="actions">
+            <button id="downloadText">Download rewards text</button><button id="copyText">Copy text</button>
+          </div>
+          <button id="diagnostic" class="link">Download session diagnostics</button>
+        </section>
+        <div class="actions sessionActions">
+          <button id="new">New session</button><button id="clear" class="danger">Clear session</button>
+        </div>
+      </section>
+      <p id="status" role="status" aria-live="polite"></p>
+    </main>
+    <footer><span class="dot"></span> Local browser session</footer>
+  </body>
+</html>

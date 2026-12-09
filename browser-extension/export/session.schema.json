@@ -1,0 +1,337 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Perkfolio Connect capture session",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": "1.0" },
+    "extension_version": { "type": "string" },
+    "issuer": { "const": "chase" },
+    "capture_session_id": { "type": "string", "format": "uuid" },
+    "captured_at": { "type": "string", "format": "date-time" },
+    "cards": { "type": "array", "items": { "$ref": "#/$defs/card" } }
+  },
+  "required": [
+    "schema_version",
+    "extension_version",
+    "issuer",
+    "capture_session_id",
+    "captured_at",
+    "cards"
+  ],
+  "$defs": {
+    "decimal": { "type": "string", "pattern": "^-?[0-9]+(?:\\.[0-9]+)?$" },
+    "category": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "label": { "type": "string" },
+        "description": { "type": ["string", "null"] },
+        "rewards": { "anyOf": [{ "$ref": "#/$defs/decimal" }, { "type": "null" }] }
+      },
+      "required": ["label", "description", "rewards"]
+    },
+    "detail": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "captured_at": { "type": "string", "format": "date-time" },
+        "page_type": {
+          "enum": ["rewards_home", "rewards_summary", "transaction_list", "transaction_detail"]
+        },
+        "capture_source": { "enum": ["fixture", "supplied", "supplied_file", "paste"] },
+        "parser_version": { "type": "string" },
+        "description": { "type": ["string", "null"] },
+        "transaction_date": { "type": ["string", "null"], "format": "date" },
+        "amount": { "anyOf": [{ "$ref": "#/$defs/decimal" }, { "type": "null" }] },
+        "total_rewards": { "anyOf": [{ "$ref": "#/$defs/decimal" }, { "type": "null" }] },
+        "reward_unit": { "enum": ["points", "miles", null] },
+        "earn_rate": { "anyOf": [{ "$ref": "#/$defs/decimal" }, { "type": "null" }] },
+        "activity_type": {
+          "enum": [
+            "purchase",
+            "refund",
+            "internal_transfer",
+            "partner_transfer",
+            "bonus",
+            "adjustment",
+            "redemption",
+            "unknown"
+          ]
+        },
+        "issuer_description": { "type": ["string", "null"] },
+        "transaction_type": { "type": ["string", "null"] },
+        "post_date": { "type": ["string", "null"], "format": "date" },
+        "components": { "type": "array", "items": { "$ref": "#/$defs/category" } },
+        "order_reference": { "type": ["string", "null"] },
+        "issuer_status": { "type": ["string", "null"] },
+        "source_last_four": { "type": ["string", "null"], "pattern": "^[0-9]{4}$" },
+        "destination_last_four": { "type": ["string", "null"], "pattern": "^[0-9]{4}$" },
+        "transfer_direction": { "enum": ["outgoing", "incoming", null] },
+        "partner_program": { "enum": ["ultimate_rewards", "united_mileageplus", null] }
+      },
+      "required": [
+        "captured_at",
+        "page_type",
+        "capture_source",
+        "parser_version",
+        "description",
+        "transaction_date",
+        "amount",
+        "total_rewards",
+        "reward_unit",
+        "earn_rate",
+        "activity_type",
+        "issuer_description",
+        "transaction_type",
+        "post_date",
+        "components",
+        "order_reference",
+        "issuer_status",
+        "source_last_four",
+        "destination_last_four",
+        "transfer_direction",
+        "partner_program"
+      ]
+    },
+    "record": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "description": { "type": ["string", "null"] },
+        "transaction_date": { "type": ["string", "null"], "format": "date" },
+        "amount": { "anyOf": [{ "$ref": "#/$defs/decimal" }, { "type": "null" }] },
+        "total_rewards": { "anyOf": [{ "$ref": "#/$defs/decimal" }, { "type": "null" }] },
+        "reward_unit": { "enum": ["points", "miles", null] },
+        "earn_rate": { "anyOf": [{ "$ref": "#/$defs/decimal" }, { "type": "null" }] },
+        "activity_type": {
+          "enum": [
+            "purchase",
+            "refund",
+            "internal_transfer",
+            "partner_transfer",
+            "bonus",
+            "adjustment",
+            "redemption",
+            "unknown"
+          ]
+        },
+        "record_id": { "type": "string", "format": "uuid" },
+        "activity_group": { "type": ["string", "null"] },
+        "activity_type_label": { "type": ["string", "null"] },
+        "issuer_text": { "type": "string" },
+        "detail": { "anyOf": [{ "$ref": "#/$defs/detail" }, { "type": "null" }] }
+      },
+      "required": [
+        "description",
+        "transaction_date",
+        "amount",
+        "total_rewards",
+        "reward_unit",
+        "earn_rate",
+        "activity_type",
+        "record_id",
+        "activity_group",
+        "activity_type_label",
+        "issuer_text",
+        "detail"
+      ]
+    },
+    "activity": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "captured_at": { "type": "string", "format": "date-time" },
+        "page_type": {
+          "enum": ["rewards_home", "rewards_summary", "transaction_list", "transaction_detail"]
+        },
+        "capture_source": { "enum": ["fixture", "supplied", "supplied_file", "paste"] },
+        "parser_version": { "type": "string" },
+        "completeness": {
+          "enum": [
+            "preview_only",
+            "more_records_available",
+            "complete_available_history",
+            "filtered_history",
+            "completeness_unknown"
+          ]
+        },
+        "activity_filter": { "type": ["string", "null"] },
+        "end_marker": { "type": "boolean" },
+        "more_available": { "type": ["boolean", "null"] },
+        "oldest_date": { "type": ["string", "null"], "format": "date" },
+        "newest_date": { "type": ["string", "null"], "format": "date" },
+        "record_count": { "type": "integer", "minimum": 0 },
+        "records": { "type": "array", "items": { "$ref": "#/$defs/record" } }
+      },
+      "required": [
+        "captured_at",
+        "page_type",
+        "capture_source",
+        "parser_version",
+        "completeness",
+        "activity_filter",
+        "end_marker",
+        "more_available",
+        "oldest_date",
+        "newest_date",
+        "record_count",
+        "records"
+      ]
+    },
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "issuer": { "const": "chase" },
+        "product_name": { "type": ["string", "null"] },
+        "last_four": { "type": ["string", "null"], "pattern": "^[0-9]{4}$" },
+        "reward_program": { "enum": ["ultimate_rewards", "united_mileageplus", null] },
+        "reward_unit": { "enum": ["points", "miles", null] }
+      },
+      "required": ["issuer", "product_name", "last_four", "reward_program", "reward_unit"]
+    },
+    "snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "captured_at": { "type": "string", "format": "date-time" },
+        "page_type": {
+          "enum": ["rewards_home", "rewards_summary", "transaction_list", "transaction_detail"]
+        },
+        "capture_source": { "enum": ["fixture", "supplied", "supplied_file", "paste"] },
+        "parser_version": { "type": "string" },
+        "balance_scope": { "const": "issuer_reported" },
+        "available_rewards": { "anyOf": [{ "$ref": "#/$defs/decimal" }, { "type": "null" }] },
+        "pending_rewards": { "anyOf": [{ "$ref": "#/$defs/decimal" }, { "type": "null" }] }
+      },
+      "required": [
+        "captured_at",
+        "page_type",
+        "capture_source",
+        "parser_version",
+        "balance_scope",
+        "available_rewards",
+        "pending_rewards"
+      ]
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "captured_at": { "type": "string", "format": "date-time" },
+        "page_type": {
+          "enum": ["rewards_home", "rewards_summary", "transaction_list", "transaction_detail"]
+        },
+        "capture_source": { "enum": ["fixture", "supplied", "supplied_file", "paste"] },
+        "parser_version": { "type": "string" },
+        "period_label": { "type": ["string", "null"] },
+        "period_start_date": { "type": ["string", "null"], "format": "date" },
+        "total_rewards": { "anyOf": [{ "$ref": "#/$defs/decimal" }, { "type": "null" }] },
+        "categories": { "type": "array", "items": { "$ref": "#/$defs/category" } }
+      },
+      "required": [
+        "captured_at",
+        "page_type",
+        "capture_source",
+        "parser_version",
+        "period_label",
+        "period_start_date",
+        "total_rewards",
+        "categories"
+      ]
+    },
+    "movements": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "purchase_rewards": { "$ref": "#/$defs/decimal" },
+        "internal_transfers": { "$ref": "#/$defs/decimal" },
+        "external_transfers": { "$ref": "#/$defs/decimal" },
+        "other_movements": { "$ref": "#/$defs/decimal" },
+        "net_movement": { "$ref": "#/$defs/decimal" }
+      },
+      "required": [
+        "purchase_rewards",
+        "internal_transfers",
+        "external_transfers",
+        "other_movements",
+        "net_movement"
+      ]
+    },
+    "validation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "warnings": { "type": "array", "items": { "type": "string" } },
+        "errors": { "type": "array", "items": { "type": "string" } },
+        "record_count": { "type": "integer", "minimum": 0 },
+        "enriched_count": { "type": "integer", "minimum": 0 },
+        "by_activity_type": {
+          "type": "object",
+          "additionalProperties": { "type": "integer", "minimum": 0 }
+        },
+        "by_activity_group": {
+          "type": "object",
+          "additionalProperties": { "type": "integer", "minimum": 0 }
+        },
+        "purchase_amount_usd": { "$ref": "#/$defs/decimal" },
+        "totals": {
+          "type": "object",
+          "properties": {
+            "points": { "$ref": "#/$defs/movements" },
+            "miles": { "$ref": "#/$defs/movements" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "warnings",
+        "errors",
+        "record_count",
+        "enriched_count",
+        "by_activity_type",
+        "by_activity_group",
+        "purchase_amount_usd",
+        "totals"
+      ]
+    },
+    "card": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "card_id": { "type": "string", "format": "uuid" },
+        "card_identity": { "$ref": "#/$defs/identity" },
+        "account_snapshot": { "anyOf": [{ "$ref": "#/$defs/snapshot" }, { "type": "null" }] },
+        "earnings_summary": { "anyOf": [{ "$ref": "#/$defs/summary" }, { "type": "null" }] },
+        "redemption_summary": { "anyOf": [{ "$ref": "#/$defs/summary" }, { "type": "null" }] },
+        "activity_capture": { "anyOf": [{ "$ref": "#/$defs/activity" }, { "type": "null" }] },
+        "previous_activity_captures": { "type": "array", "items": { "$ref": "#/$defs/activity" } },
+        "unresolved_enrichments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "detail": { "$ref": "#/$defs/detail" },
+              "reason": { "enum": ["no_confident_match", "ambiguous_or_conflicting_match"] }
+            },
+            "required": ["detail", "reason"]
+          }
+        },
+        "validation": { "$ref": "#/$defs/validation" }
+      },
+      "required": [
+        "card_id",
+        "card_identity",
+        "account_snapshot",
+        "earnings_summary",
+        "redemption_summary",
+        "activity_capture",
+        "previous_activity_captures",
+        "unresolved_enrichments",
+        "validation"
+      ]
+    }
+  }
+}

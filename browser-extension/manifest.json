@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "Perkfolio Connect",
+  "description": "Review and export Chase rewards supplied by you, locally.",
+  "version": "0.1.0",
+  "minimum_chrome_version": "102",
+  "permissions": [
+    "storage"
+  ],
+  "action": {
+    "default_title": "Perkfolio Connect",
+    "default_popup": "popup/index.html"
+  },
+  "content_security_policy": {
+    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
+  }
+}
