@@ -1,0 +1,35 @@
+{% extends "perkfolio/base.html" %}
+{% from "perkfolio/_ui.html" import balance_date, card_identity, empty_state, household_switch, program_mark, section_heading %}
+{% block pf_title %}Rewards{% endblock %}
+{% block panel %}
+<header class="pf-top">
+  <div><h1>Rewards</h1>{% if household %}<p class="pf-subtitle">{{ household.name }}{% if owner %} · {{ owner.name }}{% endif %}</p>{% endif %}</div>
+</header>
+{{ household_switch(households, household, 'perkfolio.rewards') }}
+{% for entry in programs %}
+<section class="pf-panel pf-detail-panel" aria-labelledby="balance-{{ entry.program.code }}">
+  <div class="pf-panel-heading">
+    <div class="pf-program-heading">{{ program_mark(entry.program) }}<h2 id="balance-{{ entry.program.code }}">{{ entry.program.name }}</h2></div>
+    {% if entry.total is not none %}<p class="pf-number"><strong>{{ entry.total|perkfolio_number }}</strong> {{ entry.program.unit }}{% if entry.missing %} <small>recorded</small>{% endif %}</p>{% endif %}
+  </div>
+  <ul class="pf-work-list">
+    {% for card, balance in entry.accounts %}
+    <li>
+      {{ card_identity(card, url_for('perkfolio.edit_card', card_id=card.id)) }}
+      <div>
+        {% if balance.amount is not none %}
+        <p class="pf-number"><strong>{{ balance.amount|perkfolio_number }}</strong> {{ entry.program.unit }}</p>
+        <small>{{ 'Legacy' if balance.scope == 'unspecified' else balance.scope|capitalize }} · {{ balance_date(balance) }}{% if balance.stale %} · Over {{ balance_max_age }} days old{% endif %}</small>
+        {% else %}<p>No balance recorded</p>{% endif %}
+      </div>
+      <a class="pf-button pf-secondary" href="{{ url_for('perkfolio.record_reward_balance', card_id=card.id) }}">Record balance</a>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% else %}
+<section class="pf-panel">
+  {{ empty_state('No reward accounts for this selection.', url_for('perkfolio.cards', household=household.id) if household else url_for('perkfolio.index'), 'View cards' if household else 'Set up your household') }}
+</section>
+{% endfor %}
+{% endblock %}

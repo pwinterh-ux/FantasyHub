@@ -1,16 +1,19 @@
-{% extends "perkfolio/layout.html" %}
+{% extends "perkfolio/base.html" %}
 {% from "perkfolio/_ui.html" import csrf, match_candidate, page_header %}
 {% block pf_title %}Preview reward matches{% endblock %}
 {% block panel %}
 {{ page_header(card, 'Preview reward matches', 'reconcile') }}
 <section class="pf-section">
   <div class="pf-section-header">
-    <div><h2>{{ adapter.rewards_label }}</h2><p>{{ rows|length }} entries. Matches are checked again when you import.</p></div>
+    <div>
+      <h2>{{ adapter.rewards_label }}</h2>
+      <p>{{ rows|length }} entries. Matches are checked again when you import.</p>
+      {% if representations > rows|length %}
+      <p>{{ representations }} clipboard representations recognized. {{ representations - rows|length }} summary/detail
+        pairs consolidated. {{ rows|length }} issuer activity observations ready for review.</p>
+      {% endif %}
+    </div>
   </div>
-  {% if representations > rows|length %}
-  <p>{{ representations }} clipboard representations recognized. {{ representations - rows|length }} summary/detail
-    pairs consolidated. {{ rows|length }} issuer activity observations ready for review.</p>
-  {% endif %}
   {% if error %}<p class="pf-alert" role="alert">{{ error }}</p>{% endif %}
   <div class="pf-scroll" tabindex="0" role="region" aria-label="Proposed reward matches">
     <table class="pf-table">

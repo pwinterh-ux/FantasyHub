@@ -1,9 +1,9 @@
-{% extends "perkfolio/layout.html" %}
+{% extends "perkfolio/base.html" %}
 {% from "perkfolio/_ui.html" import csrf, card_actions %}
 {% block pf_title %}Import transactions{% endblock %}
 {% block panel %}
 <header class="pf-top">
-  <div><p class="pf-product">Perkfolio</p><h1>Import transactions</h1>
+  <div><h1>Import transactions</h1>
     <p class="pf-subtitle">{{ card.product.name }} · •••• {{ card.last_four }} · {{ card.owner.name }}</p>
   </div>
 </header>

@@ -1,9 +1,10 @@
-{% extends "perkfolio/layout.html" %}
+{% extends "perkfolio/base.html" %}
 {% from "perkfolio/_ui.html" import card_actions, csrf, status %}
+{% block pf_title %}Activity{% endblock %}
 {% block panel %}
 <header class="pf-top">
   <div>
-    <p class="pf-product">Perkfolio</p>
+
     <h1>{% if household %}Activity{% else %}Household rewards{% endif %}</h1>
     <p class="pf-subtitle">
       {% if household %}{{ household.name }}{% else %}Import card transactions and match the rewards they earned.{% endif %}
@@ -144,9 +145,9 @@
     </div>
     {% if page > 1 or next_page %}
     <nav class="pf-pagination" aria-label="Activity pages">
-      {% if page > 1 %}<a class="pf-link" href="{{ url_for('perkfolio.index', page=page-1, **filters) }}">← Previous</a>{% endif %}
+      {% if page > 1 %}<a class="pf-link" href="{{ url_for('perkfolio.activity_page', page=page-1, **filters) }}">← Previous</a>{% endif %}
       <span>Page {{ page }}</span>
-      {% if next_page %}<a class="pf-link" href="{{ url_for('perkfolio.index', page=page+1, **filters) }}">Next →</a>{% endif %}
+      {% if next_page %}<a class="pf-link" href="{{ url_for('perkfolio.activity_page', page=page+1, **filters) }}">Next →</a>{% endif %}
     </nav>
     {% endif %}
     {% else %}<p class="pf-empty">No activity matches these filters.</p>{% endif %}
