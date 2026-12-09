@@ -262,3 +262,10 @@ footer {
   outline: 2px solid #357763;
   outline-offset: 2px;
 }
+
+.live {
+  margin-top: 12px;
+}
+.live p {
+  margin: 5px 0 9px;
+}

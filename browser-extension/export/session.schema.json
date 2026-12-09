@@ -39,7 +39,7 @@
         "page_type": {
           "enum": ["rewards_home", "rewards_summary", "transaction_list", "transaction_detail"]
         },
-        "capture_source": { "enum": ["fixture", "supplied", "supplied_file", "paste"] },
+        "capture_source": { "enum": ["fixture", "supplied", "supplied_file", "paste", "live_dom"] },
         "parser_version": { "type": "string" },
         "description": { "type": ["string", "null"] },
         "transaction_date": { "type": ["string", "null"], "format": "date" },
@@ -145,7 +145,7 @@
         "page_type": {
           "enum": ["rewards_home", "rewards_summary", "transaction_list", "transaction_detail"]
         },
-        "capture_source": { "enum": ["fixture", "supplied", "supplied_file", "paste"] },
+        "capture_source": { "enum": ["fixture", "supplied", "supplied_file", "paste", "live_dom"] },
         "parser_version": { "type": "string" },
         "completeness": {
           "enum": [
@@ -199,7 +199,7 @@
         "page_type": {
           "enum": ["rewards_home", "rewards_summary", "transaction_list", "transaction_detail"]
         },
-        "capture_source": { "enum": ["fixture", "supplied", "supplied_file", "paste"] },
+        "capture_source": { "enum": ["fixture", "supplied", "supplied_file", "paste", "live_dom"] },
         "parser_version": { "type": "string" },
         "balance_scope": { "const": "issuer_reported" },
         "available_rewards": { "anyOf": [{ "$ref": "#/$defs/decimal" }, { "type": "null" }] },
@@ -223,7 +223,7 @@
         "page_type": {
           "enum": ["rewards_home", "rewards_summary", "transaction_list", "transaction_detail"]
         },
-        "capture_source": { "enum": ["fixture", "supplied", "supplied_file", "paste"] },
+        "capture_source": { "enum": ["fixture", "supplied", "supplied_file", "paste", "live_dom"] },
         "parser_version": { "type": "string" },
         "period_label": { "type": ["string", "null"] },
         "period_start_date": { "type": ["string", "null"], "format": "date" },

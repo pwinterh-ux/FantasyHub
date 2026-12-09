@@ -1,11 +1,13 @@
 import { acquire, enabledSources, fixtures } from "../capture/adapters.js";
-import { parse } from "../parsers/chase.js";
+import { activeRewards, unsupported } from "../capture/live.js";
+import { parse, identity } from "../parsers/chase.js";
 import { capture, compatible, newSession } from "../capture/session.js";
 import { validate } from "../core/validate.js";
 import { diagnostic, report, rewardsText } from "../export/formats.js";
 
 const $ = (id) => document.getElementById(id);
 const names = {
+  card_identity: "Card identity",
   rewards_home: "Rewards homepage",
   rewards_summary: "Rewards Activity summary",
   transaction_list: "All transactions",
@@ -40,6 +42,8 @@ const node = (tag, text, cls) => {
 };
 let session,
   preview,
+  liveContext,
+  liveDraft,
   revision = 0;
 function message(text, error = false) {
   $("status").textContent = text;
@@ -58,7 +62,7 @@ async function change(fn) {
   // Coordinates concurrent popup/tab writers, including quota errors and stale card choices.
   await navigator.locks.request("perkfolio-session", async () => {
     const { session: current } = await chrome.storage.session.get("session");
-    const updated = fn(current ?? newSession());
+    const updated = await fn(current ?? newSession());
     await chrome.storage.session.set({ session: updated });
     session = updated;
   });
@@ -93,10 +97,18 @@ function cardChoice(input, i) {
   const candidates = session.cards.filter((c) => compatible(c.card_identity, id));
   candidates.forEach((c) => select.add(new Option(label(c), c.card_id)));
   select.add(new Option("Create a separate session card", "new"));
-  if (!id.ambiguous && id.last_four && id.reward_program && candidates.length < 2)
-    select.value = candidates[0]?.card_id ?? "new";
+  const unambiguous = !id.ambiguous && id.last_four && id.reward_program;
+  if (unambiguous && !candidates.length) select.value = "new";
+  else if (
+    unambiguous &&
+    candidates.length === 1 &&
+    candidates[0].card_identity.last_four === id.last_four &&
+    candidates[0].card_identity.reward_program === id.reward_program
+  )
+    select.value = candidates[0].card_id;
   else {
-    const previous = candidates.find((c) => c.card_id === session.confirmed_card_id);
+    const hint = liveDraft ? session.live_card_by_tab?.[liveDraft.tabId] : session.confirmed_card_id;
+    const previous = candidates.find((c) => c.card_id === hint);
     if (previous) select.options[0].text = "Confirm card · previous " + label(previous);
   }
   const title = node("label", "Confirm card for capture");
@@ -124,6 +136,113 @@ function cardChoice(input, i) {
     );
   const data = input.datasets.activity_capture;
   if (data) box.append(node("p", data.record_count + " records · " + pretty(data.completeness), "small"));
+  if (data && liveDraft) {
+    const groups = Object.entries(
+      validate({
+        card_identity: id,
+        ...input.datasets,
+        previous_activity_captures: [],
+        unresolved_enrichments: [],
+      }).by_activity_group,
+    );
+    box.append(
+      node("p", groups.map(([g, n]) => g + " · " + n).join(" / "), "small"),
+      node(
+        "p",
+        (data.oldest_date ?? "Unknown date") +
+          " – " +
+          (data.newest_date ?? "unknown date") +
+          " · Filter: " +
+          (data.activity_filter ?? "unknown"),
+        "small",
+      ),
+      node(
+        "p",
+        "End marker: " +
+          (data.end_marker ? "present" : "absent") +
+          " · More records: " +
+          (data.more_available ?? "unknown"),
+        "small",
+      ),
+    );
+    if (data.more_available)
+      box.append(
+        node(
+          "p",
+          "For complete available history, manually load more transactions and preview again. You can save this partial capture.",
+          "warn",
+        ),
+      );
+  }
+  if (liveDraft) {
+    const {
+      account_snapshot: balance,
+      earnings_summary: earn,
+      redemption_summary: redeem,
+      detail,
+    } = input.datasets;
+    const unit = id.reward_unit ?? "";
+    if (balance)
+      box.append(
+        node(
+          "p",
+          "Available: " +
+            (balance.available_rewards ?? "unknown") +
+            " · Pending: " +
+            (balance.pending_rewards ?? "unknown") +
+            " " +
+            unit,
+          "small",
+        ),
+      );
+    for (const [name, summary] of [
+      ["Earnings", earn],
+      ["Redemptions", redeem],
+    ]) {
+      if (summary)
+        box.append(
+          node(
+            "p",
+            name +
+              ": " +
+              (summary.total_rewards ?? "unknown") +
+              " " +
+              unit +
+              " · " +
+              summary.categories.length +
+              " categories" +
+              (summary.period_label ? " · " + summary.period_label : ""),
+            "small",
+          ),
+        );
+    }
+    if (detail) {
+      box.append(
+        node(
+          "p",
+          [
+            detail.description,
+            detail.transaction_date,
+            detail.amount != null ? "$" + detail.amount : null,
+            detail.total_rewards != null ? detail.total_rewards + " " + unit : null,
+            detail.issuer_status,
+          ]
+            .filter(Boolean)
+            .join(" · "),
+          "small",
+        ),
+      );
+      box.append(
+        node(
+          "p",
+          "Reward components: " +
+            detail.components.length +
+            (detail.post_date ? " · Posted " + detail.post_date : ""),
+          "small",
+        ),
+      );
+    }
+  }
   if (data) {
     const check = validate({
       card_identity: id,
@@ -147,6 +266,7 @@ function classify(text, source) {
 function resetPreview() {
   revision++;
   preview = null;
+  liveDraft = null;
   renderPreview();
   message("");
 }
@@ -163,6 +283,7 @@ function renderPreview() {
       transaction_list: "Capture rewards activity",
       transaction_detail: "Capture transaction detail",
     }[preview.page_type] ?? "Capture";
+  if (liveDraft) $("save").textContent = "Confirm card and save capture";
 }
 function reviewCard(card) {
   const box = node("article", null, "card"),
@@ -275,7 +396,70 @@ $("sample").disabled = !enabledSources.fixture;
 $("raw").disabled = $("preview").disabled = !enabledSources.paste;
 $("file").disabled = !enabledSources.supplied_file;
 for (const [value, label] of Object.entries(fixtures)) $("sample").add(new Option(label, value));
-action("captureTab", "click", () => tab(false));
+async function detectPage() {
+  resetPreview();
+  const ticket = revision;
+  liveContext = null;
+  $("livePreview").hidden = true;
+  $("opportunities").textContent = "";
+  $("livePage").textContent = "Checking the active tab…";
+  try {
+    const context = chrome.tabs && chrome.scripting ? await activeRewards("detect") : null;
+    if (ticket !== revision) return;
+    liveContext = context;
+    $("livePage").textContent = context ? names[context.page_type] : unsupported;
+    $("opportunities").textContent = context ? context.available.map((k) => names[k]).join(" · ") : "";
+    if (context) {
+      for (const hint of context.cardHints) {
+        const observed = identity(hint);
+        if (!observed.last_four) continue;
+        const matches = session.cards.filter(
+          (c) => c.card_identity.last_four === observed.last_four && compatible(c.card_identity, observed),
+        );
+        let text = (observed.product_name ?? "Card") + " · ••" + observed.last_four;
+        if (matches.length === 1) text += " · Captured: " + datasets(matches[0]).join(", ");
+        $("opportunities").append(node("p", text, "small"));
+      }
+      if (context.available.includes("activity_capture"))
+        $("opportunities").append(node("p", context.count + " displayed records", "small"));
+      if (!context.cardHints.length) {
+        const previous = session.cards.find((c) => c.card_id === session.live_card_by_tab?.[context.tabId]);
+        if (previous)
+          $("opportunities").append(
+            node("p", "Previously confirmed in this tab · " + label(previous), "small"),
+          );
+      }
+    }
+    $("livePreview").hidden = !context;
+  } catch {
+    if (ticket === revision)
+      $("livePage").textContent =
+        "The browser could not inspect this page. Reopen the toolbar popup on an approved rewards page.";
+  }
+}
+action("refresh", "click", detectPage);
+action("livePreview", "click", async () => {
+  resetPreview();
+  $("sample").value = "";
+  $("raw").value = "";
+  $("file").value = "";
+  const ticket = revision;
+  const result = await activeRewards("capture", liveContext);
+  if (ticket !== revision) return;
+  if (!result || result.page_type !== liveContext?.page_type)
+    throw Error("The rewards view changed. Refresh page detection.");
+  liveDraft = {
+    tabId: result.tabId,
+    documentId: result.documentId,
+    url: result.url,
+    sessionId: session.capture_session_id,
+  };
+  classify(result.html, "live_dom");
+});
+action("captureTab", "click", () => {
+  tab(false);
+  return detectPage();
+});
 action("reviewTab", "click", () => tab(true));
 action("sample", "change", async () => {
   resetPreview();
@@ -312,7 +496,25 @@ action("save", "click", async () => {
   if (choices.some((x) => !x)) throw Error("Choose a session card for every dataset.");
   $("save").disabled = true;
   try {
-    await change((s) => capture(s, p, choices));
+    const draft = liveDraft,
+      ticket = revision;
+    await change(async (current) => {
+      if (!draft) return capture(current, p, choices);
+      if (draft.sessionId !== current.capture_session_id)
+        throw Error("Session changed. Preview the page again.");
+      const result = await activeRewards("capture", draft);
+      const fresh = result && parse(result.html, "live_dom");
+      if (revision !== ticket || !fresh || JSON.stringify(fresh) !== JSON.stringify(p)) {
+        resetPreview();
+        throw Error("Displayed rewards changed. Refresh page detection and preview again.");
+      }
+      const saved = capture(current, fresh, choices);
+      saved.live_card_by_tab = {
+        ...current.live_card_by_tab,
+        [draft.tabId]: choices.length === 1 ? saved.confirmed_card_id : null,
+      };
+      return saved;
+    });
     tab(true);
     message("Capture saved.");
   } finally {
@@ -340,6 +542,7 @@ for (const key of ["clear", "new"])
     message(key === "clear" ? "Session cleared." : "New session started.");
   });
 await change((s) => s);
+await detectPage();
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "session" && changes.session?.newValue) {
     session = changes.session.newValue;

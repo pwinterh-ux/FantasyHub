@@ -5,7 +5,7 @@ const now = () => new Date().toISOString();
 export function newSession() {
   return {
     schema_version: "1.0",
-    extension_version: "0.1.0",
+    extension_version: "0.1.1",
     issuer: "chase",
     capture_session_id: id(),
     captured_at: now(),
@@ -151,6 +151,7 @@ export function capture(session, preview, targets) {
     }
     result.confirmed_card_id = card.card_id;
   }
+  result.extension_version = "0.1.1";
   result.captured_at = meta.captured_at;
   return result;
 }

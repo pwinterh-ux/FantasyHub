@@ -1,6 +1,6 @@
 import { validate } from "../core/validate.js";
 export function report(session, cardId) {
-  const { confirmed_card_id, ...publicSession } = session;
+  const { confirmed_card_id, live_card_by_tab, ...publicSession } = session;
   const cards = session.cards.filter((c) => !cardId || c.card_id === cardId);
   return { ...publicSession, cards: cards.map((card) => ({ ...card, validation: validate(card) })) };
 }
@@ -56,7 +56,12 @@ export function rewardsText(card) {
     )
       problem();
     if (r.activity_group !== lastGroup) {
-      if (r.activity_group) output.push(r.activity_group);
+      if (r.activity_group)
+        output.push(
+          /^current (and|&) pending activity$/i.test(r.activity_group)
+            ? "Current & pending activity"
+            : "Posted activity",
+        );
       else if (lastGroup) problem();
       lastGroup = r.activity_group;
     }

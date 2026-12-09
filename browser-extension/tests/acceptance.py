@@ -243,7 +243,7 @@ def test_supplied_content_remains_inert(api, popup):
     assert not popup.evaluate("Boolean(window.fixtureExecuted)")
     assert "PRIVATE" not in json.dumps(card)
     manifest = json.loads((Path(__file__).resolve().parents[1] / "manifest.json").read_text())
-    assert manifest["permissions"] == ["storage"]
+    assert set(manifest["permissions"]) == {"storage", "activeTab", "scripting"}
     assert not {"host_permissions", "background", "content_scripts", "externally_connectable"} & manifest.keys()
 
 

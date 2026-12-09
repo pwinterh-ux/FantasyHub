@@ -19,7 +19,13 @@
     <main>
       <section id="intake">
         <h1>Capture rewards</h1>
-        <p class="intro">Choose a sample or supply your own rewards content.</p>
+        <div class="panel live">
+          <h2>Current page</h2>
+          <p id="livePage" role="status">Checking the active tab…</p>
+          <p id="opportunities" class="muted"></p>
+          <button id="livePreview" class="primary" hidden>Preview all available data</button>
+          <button id="refresh" class="secondary">Refresh page detection</button>
+        </div>
         <div class="panel">
           <label for="sample">Sample dataset</label
           ><select id="sample">
