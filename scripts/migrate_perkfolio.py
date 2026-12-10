@@ -14,12 +14,14 @@ from perkfolio.models import (
     CardProduct, EarningRule, ObservedReward, ProductVersion, RewardAccount, RewardBalance, RewardProgram, TABLES,
 )
 from perkfolio.services.reward_accounts import record_balance
+from scripts.perkfolio_nullable import migrate_optional_fields
 
 CATALOG_TABLES = {model.__table__ for model in (CardProduct, EarningRule, ProductVersion, RewardProgram)}
 
 
 def migrate():
     db.metadata.create_all(bind=db.engine, tables=TABLES, checkfirst=True)
+    migrate_optional_fields(db.engine)
     evidence = ObservedReward.__table__
     with db.engine.begin() as connection:
         current = {column["name"] for column in inspect(connection).get_columns(evidence.name)}

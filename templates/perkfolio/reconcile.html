@@ -50,7 +50,7 @@
               {% if match %}
               <small>{{ match_labels[match.method] }} · {{ match.confidence }}</small>
               <small>{{ match.transaction.description|perkfolio_mask_ticket }} · #{{ match.transaction_id }}</small>
-              <small>{{ match.transaction.transaction_date }} transacted · {{ match.transaction.post_date }} posted</small>
+              <small>{{ match.transaction.transaction_date }} transacted · {{ match.transaction.post_date if match.transaction.post_date is not none else '—' }} posted</small>
               {% endif %}
               {% if issue %}<small>{{ cause_labels[issue.cause] }}</small>{% endif %}
             {% endif %}
@@ -71,6 +71,10 @@
       <div><strong>{{ cause_labels[issue.cause] }}</strong><small>{{ issue.detail }}</small></div>
       {% if ref.startswith('match:evidence:') or ref.startswith('account:') %}
         <a class="pf-link" href="{{ url_for('perkfolio.match', card_id=card.id, evidence_id=ref.split(':')[-1]|int) }}">Review evidence</a>
+      {% elif ref.startswith('connect:') %}
+        <form method="post" action="{{ url_for('perkfolio.resolve_connect_review', card_id=card.id, review_id=issue.id) }}">
+          {{ csrf(token) }}<button class="pf-link">Keep existing evidence</button>
+        </form>
       {% elif ref.startswith('cycle:') %}
         <a class="pf-link" href="{{ url_for('perkfolio.reconcile', card_id=card.id, closing=ref.split(':')[1], _anchor='statement') }}">{{ ref.split(':')[1] }} statement</a>
       {% else %}<span>Transaction #{{ ref.split(':')[-1] }}</span>{% endif %}

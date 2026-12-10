@@ -18,6 +18,7 @@ from app import db, login_manager
 from models import User
 from services.csrf import csrf_token, protect_write
 from . import perkfolio_bp
+from .importers.connect import MAX_BYTES as MAX_CONNECT_BYTES
 from .importers.registry import MAX_CSV_BYTES, adapters_for, validate_reward_unit
 from .models import (
     CardProduct, CardRuleOverride, CardTransaction, Household, HouseholdCard, HouseholdMember, HouseholdUser,
@@ -54,7 +55,7 @@ def authorize():
         return login_manager.unauthorized()
     g.perkfolio_actor = int(current_user.get_id())
     if request.method == "POST":
-        limit = MAX_CSV_BYTES + 16 * 1024
+        limit = (MAX_CONNECT_BYTES if request.endpoint == "perkfolio.upload_connect" else MAX_CSV_BYTES) + 16 * 1024
         request.max_content_length = min(limit, request.max_content_length or limit)
         protect_write(CSRF_KEY)
 

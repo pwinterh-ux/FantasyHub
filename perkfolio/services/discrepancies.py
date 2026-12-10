@@ -107,7 +107,7 @@ def analyze(card, transactions, *, absolute=Decimal("0.02"), relative=Decimal("0
         if not material:
             cause = "possible_rounding_difference" if expected != evidence.points else "aligned"
         elif (not match.merchant_equal or match.amount_difference not in (None, ZERO)
-              or min(abs(match.date_difference), abs(match.post_date_difference)) > 7):
+              or all(abs(days) > 7 for days in (match.date_difference, match.post_date_difference) if days is not None)):
             cause = "incorrect_transaction_match"
         elif txn.kind == "refund":
             cause = "refund_reversal"

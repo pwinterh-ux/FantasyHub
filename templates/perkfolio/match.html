@@ -13,7 +13,7 @@
     <div><dt>Method / confidence</dt><dd>{{ match_labels[match.method] }} · {{ match.confidence }}</dd></div>
     <div><dt>Normalized merchant</dt><dd>{{ evidence.merchant|perkfolio_mask_ticket }} / {{ match.transaction.merchant|perkfolio_mask_ticket }} · {{ 'matches' if match.merchant_equal else 'differs' }}</dd></div>
     <div><dt>Evidence minus transaction amount</dt><dd>{{ match.amount_difference|perkfolio_number }}</dd></div>
-    <div><dt>Evidence minus transaction / post date</dt><dd>{{ match.date_difference }} / {{ match.post_date_difference }} days</dd></div>
+    <div><dt>Evidence minus transaction / post date</dt><dd>{{ match.date_difference }} / {{ match.post_date_difference if match.post_date_difference is not none else '—' }} days</dd></div>
     {% if match.override_reason %}<div><dt>Override reason</dt><dd>{{ match.override_reason }}</dd></div>{% endif %}
   </dl>
   <form method="post" class="pf-form">

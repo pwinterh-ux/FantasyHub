@@ -36,7 +36,7 @@
           </td>
           <td>{% if txn %}
             {{ txn.description|perkfolio_mask_ticket }}<small>#{{ txn.id }} · {{ txn.transaction_date }} transacted</small>
-            <small>{{ txn.post_date }} posted</small>
+            <small>{{ txn.post_date if txn.post_date is not none else '—' }} posted</small>
           {% else %}—{% endif %}</td>
           <td class="pf-number">{{ (txn.calculation.total if txn else none)|perkfolio_number }}
             {% if txn %}<small>{{ txn.calculation.multiplier|perkfolio_rate }}× calculated</small>{% endif %}

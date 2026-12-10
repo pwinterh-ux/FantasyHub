@@ -70,7 +70,7 @@ def share_account(card, destination, actor_id):
 
 def record_balance(account, balance, observed_on, scope, actor_id, *, observed_at=None, day_end=False,
                    checkpoint=False, source="issuer_manual", notes=None, supersedes=None):
-    if scope not in SCOPES and not (scope == "unspecified" and source == "legacy_saved"):
+    if scope not in SCOPES and (scope, source) not in {("unspecified", "legacy_saved"), ("pending", "connect_json")}:
         raise InputError("Choose a posted or available balance.")
     if checkpoint and source != "issuer_manual":
         raise InputError("Record an issuer observation to set a verified checkpoint.")
@@ -117,7 +117,8 @@ def balance_history(account, *, scope=None, active_only=False):
 
 
 def latest_balance(account, scope=None):
-    return balance_history(account, scope=scope, active_only=True).first()
+    query = balance_history(account, scope=scope, active_only=True)
+    return (query if scope else query.filter(RewardBalance.scope != "pending")).first()
 
 
 def attest_coverage(account, start, end, scope, actor_id):

@@ -1,5 +1,7 @@
 from contextlib import closing
 
+from playwright.sync_api import expect
+
 from conftest import UNPACKED
 
 
@@ -32,10 +34,7 @@ def test_fresh_inventory_and_existing_mapping_survive_browser_restart(
     with closing(launch_browser(profile)) as context:
         page = context.new_page()
         page.goto(popup_url)
-        page.wait_for_function(
-            "document.querySelector('#sessionInfo').textContent.includes('0 of 0 cards complete')",
-            timeout=6000,
-        )
+        expect(page.locator("#sessionInfo")).to_contain_text("0 of 0 cards complete", timeout=6000)
         assert (
             page.evaluate(
                 "async () => (await chrome.storage.local.get('cardRegistry')).cardRegistry ?? []"
@@ -50,10 +49,7 @@ def test_fresh_inventory_and_existing_mapping_survive_browser_restart(
     with closing(launch_browser(profile)) as context:
         page = context.new_page()
         page.goto(popup_url)
-        page.wait_for_function(
-            "document.querySelector('#sessionInfo').textContent.includes('0 of 1 cards complete')",
-            timeout=6000,
-        )
+        expect(page.locator("#sessionInfo")).to_contain_text("0 of 1 cards complete", timeout=6000)
         page.locator("#reviewTab").click()
         assert "Sample travel card" in page.locator("#cardReview").inner_text()
         assert "Previous activity" in page.locator("#cardReview").inner_text()

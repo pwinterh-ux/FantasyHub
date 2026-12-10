@@ -88,16 +88,13 @@ def browser_context(tmp_path_factory, launch_browser):
 @pytest.fixture
 def popup(browser_context, origin):
     page = browser_context.new_page()
+    from playwright.sync_api import expect
     page.set_default_timeout(6000)
     page.goto(f"{origin}/popup/index.html")
-    page.wait_for_function(
-        "document.querySelector('#sessionInfo').textContent.length > 0"
-    )
+    expect(page.locator("#sessionInfo")).to_have_text(re.compile(r".+"))
     page.evaluate("chrome.storage.session.set({session:null})")
     page.reload()
-    page.wait_for_function(
-        "document.querySelector('#sessionInfo').textContent.length > 0"
-    )
+    expect(page.locator("#sessionInfo")).to_have_text(re.compile(r".+"))
     yield page
     page.close()
 

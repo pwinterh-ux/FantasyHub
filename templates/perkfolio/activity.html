@@ -102,7 +102,7 @@
                 <dl class="pf-ledger-detail">
                   <div><dt>Transaction ID</dt><dd>{{ row.id }}</dd></div>
                   <div><dt>Normalized merchant</dt><dd>{{ row.merchant|perkfolio_mask_ticket }}</dd></div>
-                  <div><dt>Posted / cycle close</dt><dd>{{ row.post_date }} / {{ row.cycle_close }}</dd></div>
+                  <div><dt>Posted / cycle close</dt><dd>{{ row.post_date if row.post_date is not none else '—' }} / {{ row.cycle_close if row.cycle_close is not none else '—' }}</dd></div>
                   <div><dt>Issuer category / type</dt><dd>{{ row.issuer_category or '—' }} / {{ row.source_type }}</dd></div>
                   {% if eligible %}
                   <div><dt>Applied category</dt><dd>{{ calc.category }} · {{ calc.classification_source|replace('_', ' ') }}</dd></div>

@@ -369,6 +369,16 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "selected_range": {
+          "type": "object",
+          "properties": {
+            "start": { "type": "string", "format": "date" },
+            "end": { "type": "string", "format": "date" },
+            "unfiltered": { "type": "boolean" }
+          },
+          "required": ["start", "end", "unfiltered"],
+          "additionalProperties": false
+        },
         "captured_at": {
           "type": "string",
           "format": "date-time"
@@ -461,6 +471,8 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "perkfolio_card_id": { "type": "integer", "minimum": 1 },
+        "household_member": { "type": "string", "maxLength": 100 },
         "issuer": {
           "const": "chase"
         },
@@ -927,22 +939,14 @@
           "additionalProperties": false
         }
       },
-      "required": [
-        "card_id",
-        "card_identity",
-        "account_snapshot",
-        "earnings_summary",
-        "redemption_summary",
-        "activity_capture",
-        "previous_activity_captures",
-        "unresolved_enrichments",
-        "validation"
-      ]
+      "required": ["card_id", "card_identity"]
     },
     "financial_row": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "currency": { "const": "USD" },
+        "issuer_transaction_id": { "type": "string", "minLength": 1, "maxLength": 128 },
         "transaction_date": {
           "type": "string",
           "format": "date"
@@ -1002,6 +1006,16 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "selected_range": {
+          "type": "object",
+          "properties": {
+            "start": { "type": "string", "format": "date" },
+            "end": { "type": "string", "format": "date" },
+            "unfiltered": { "type": "boolean" }
+          },
+          "required": ["start", "end", "unfiltered"],
+          "additionalProperties": false
+        },
         "record_count": {
           "type": "integer",
           "minimum": 0

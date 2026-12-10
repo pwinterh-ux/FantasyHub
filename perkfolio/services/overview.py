@@ -70,6 +70,7 @@ def current_balances(cards, today):
         observed.account_id == RewardAccount.id,
         observed.household_id == RewardAccount.household_id,
         observed.source != "legacy_saved",
+        observed.scope != "pending",
         reward_accounts.active_balance(observed),
     ).order_by(*reward_accounts.balance_order(observed)).limit(1).correlate(RewardAccount).scalar_subquery())
 

@@ -4,7 +4,13 @@ Perkfolio is the permanent system of record. An extension capture is a time-stam
 
 ## Shared import service
 
-Manual schema 1.1 JSON upload and future direct API submission will use the same authorized backend import service. Reuse the existing [CSV, Chase rewards import, and reconciliation infrastructure](perkfolio-rewards-accounting.md) where practical.
+The Imports & review page accepts Chase Connect 1.1 sessions and 1.0 rewards captures. The Flask routes handle multipart upload, CSRF, form choices and receipt rendering. The service in `perkfolio/services/connect_import.py` takes the authenticated actor and household, creates the preview, plans each card and owns the confirmation transaction. A future authenticated transport can use the same service.
+
+The JSON adapter validates the versioned extension schema and normalizes only the fields used by Perkfolio. The source-local card and row UUIDs have no ledger identity. An optional `card_identity.perkfolio_card_id` is checked against household membership and supplied issuer, program, unit, product, member and ending. Manual choice is limited to compatible household cards.
+
+A preview uses an existing `ImportBatch` with a one-hour confirmation lifetime. Confirmation rechecks its payload digest, authorization, card mappings and a digest of the newly computed plan while holding database locks. SQLite reserves the writer transaction and MySQL locks the batch and household cards before ledger comparison. A stale plan receives a refreshed preview. Confirming the same preview returns its original receipt. A failed multi-card confirmation rolls back every card.
+
+Confirmed imports retain one batch per card. The first carries the session receipt. Per-card metadata retains dated summaries, snapshot provenance, coverage evidence and hashed issuer references. Transactions, calculations, reward observations, matches, balances and review items use the existing accounting tables. The owner guide describes posting-date semantics, migration and private validation. [Connect importer guide](perkfolio-connect-import.md)
 
 - Resolve captures to stable household card IDs and accept each valid financial or rewards dataset independently. Accept full and partial snapshots, and report potential coverage gaps without blocking otherwise valid observations.
 - Upsert incrementally and account for occurrence multiplicity when comparing overlaps across CSV, rewards paste, and extension JSON. Preserve distinct repeated purchases. Extension-generated capture and row IDs describe local observations and should never serve as permanent transaction identities.
@@ -30,4 +36,4 @@ Track these fields separately for each card's financial activity and rewards act
 
 Exporting JSON never advances the confirmed import checkpoint. A future direct import response can return confirmed checkpoints for the affected card and dataset. Manual upload should eventually return the same confirmation to the extension through a lightweight handoff. The server owns authoritative coverage assessment. Local checkpoints guide what a user captures next.
 
-Prefer extending existing import history and reconciliation infrastructure for this work. Version 0.1.11 stores local card mappings and capture history. The import service, directory endpoint, checkpoint handoff, migrations, and API submission belong to future integration work.
+Version 0.1.11 stores card mappings and capture history locally. Manual confirmation now produces the server receipt. The directory endpoint, direct API submission and extension checkpoint handoff remain future work.
