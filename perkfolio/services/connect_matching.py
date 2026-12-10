@@ -44,6 +44,9 @@ def supplement(decisions, transactions, financial_order, reward_order, rewards, 
         for left, middle, right in zip(order, order[1:], order[2:]):
             if middle not in unmatched or middle in anchors:
                 continue
+            statuses = {rewards.rows[k].posting_status for k in (left, middle, right)}
+            if len(statuses) != 1:
+                continue
             a, c = fpos.get(anchors.get(left)), fpos.get(anchors.get(right))
             if a is None or c is None or abs(a - c) != 2:
                 continue

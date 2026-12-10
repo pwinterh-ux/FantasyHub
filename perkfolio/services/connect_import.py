@@ -120,7 +120,9 @@ def record_op(plan, dataset, status, target, fields, reason, observation, index,
     plan["counts"][dataset + "_" + status] += 1
     plan["counts"][dataset] += 1
     plan["counts"][status] += 1
-    if status != "unchanged":
+    if status == "unchanged":
+        plan["unchanged"].append(dict(dataset=dataset, label=observation.get("description"), date=observation.get("transaction_date")))
+    else:
         plan["details"].append(dict(dataset=dataset, status=status, label=observation.get("description") or f"Row {index + 1}",
                                     date=observation.get("transaction_date"),
                                     value=observation.get("original_amount" if dataset == "financial" else "total_rewards"),
@@ -142,7 +144,7 @@ def plan_card(source, card, attribution):
                                   if e["dataset"] == name), default="") for name in ("financial", "rewards")}
     plan = dict(card_id=card.id, account_id=account.id, owner_id=card.owner_id, product_id=card.product_id,
                 last_four=card.last_four, closing_day=card.closing_day, opened_on=str(card.opened_on),
-                attribution=attribution, counts=Counter(), financial_references={}, details=[], ops=[], observations=[], matches=[],
+                attribution=attribution, counts=Counter(), financial_references={}, details=[], unchanged=[], ops=[], observations=[], matches=[],
                 snapshot_evidence=source["snapshot"], snapshots=[], balance_conflicts=[], proposals=source["proposals"], summaries={}, warnings=[], accepted_datasets=[])
     has_rewards = any(s["dataset"] == "rewards" for s in source["sets"])
     existing_rewards = reconciliation._observed_rewards(card.id)
@@ -336,7 +338,9 @@ def plan_matches(card, plan, rewards, matched, touched_rewards, financial_order,
         if key not in txns and key > 0:
             txn = ledger.get(key)
             if txn and txn.match:
-                plan["purchase_statuses"][purchase_status(txn, plan["coverage"]["rewards"])] += 1
+                evidence = rewards.rows[txn.match.evidence_id]
+                status = "issuer_pending" if evidence.posting_status == "pending" else "issuer_matched"
+                plan["purchase_statuses"][status] += 1
 
 
 def balance_summary(cards, plans):
@@ -452,7 +456,7 @@ def apply_card(card, batch, plan, actor_id, tolerance):
         else:
             reward = rewards.get(key) or db.session.get(ObservedReward, key)
             tracked = [field for field in f if field != "fingerprint"]
-            if key > 0:
+            if key > 0 and tracked:
                 db.session.add(RewardEvidenceDecision(evidence_id=key, actor_id=actor_id,
                     before={k: str(getattr(reward, k)) for k in tracked},
                     after={k: str(f[k]) for k in tracked}, notes=f"Connect import #{batch.id}"))

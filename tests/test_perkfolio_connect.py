@@ -839,3 +839,10 @@ def test_ambiguous_display_changes_defer_both_datasets(importer):
     assert counts["financial_ambiguous"] == counts["rewards_ambiguous"] == 1
     with importer.app.app_context():
         assert CardTransaction.query.count() == ObservedReward.query.count() == RewardMatch.query.count() == 1
+
+
+def test_sequence_does_not_bridge_different_posting_groups(importer):
+    data = paired_capture(["First", "Local Store", "Last"], ["First", "Issuer Vendor", "Last"],
+                          ["1.00", "2.00", "3.00"])
+    data["cards"][0]["activity_capture"]["records"][0]["activity_group"] = "Current & Pending Activity"
+    assert importer.run(data)["matches"] == 2

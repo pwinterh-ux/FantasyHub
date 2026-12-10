@@ -153,10 +153,11 @@ class RewardIndex:
         if reference:
             self.references[reference] = target.id
             self.bound.add(target.id)
-        if components and not stale:
+        added_components = bool(components and not stale and not self.components.get(target.id))
+        if added_components:
             self.components[target.id] = components
         if not changes:
-            return "unchanged", target, {}, ""
+            return "updated" if added_components else "unchanged", target, {}, ""
         # The durable fingerprint is the original observation. Natural comparison
         # recognizes richer evidence without changing historical occurrence slots.
         # Keep the session's persistent instance untouched during preview.

@@ -45,6 +45,8 @@
 {% set items = p.details|selectattr('status', 'in', statuses)|list %}{% if items %}
 <details><summary>{{ title }} ({{ items|length }})</summary><ul>{% for item in items %}<li>{{ item.dataset|capitalize }} · {{ item.date or '' }} {{ item.label }}{% if item.value is defined and item.value is not none %} · {{ item.value }} {{ item.unit }}{% endif %}{% if item.reason %} · {{ item.reason }}{% endif %}</li>{% endfor %}</ul></details>{% endif %}
 {% endfor %}
+{% if p.unchanged %}<details><summary>Unchanged observations ({{ p.unchanged|length }})</summary>
+<ul>{% for item in p.unchanged %}<li>{{ item.dataset|capitalize }} · {{ item.date }} · {{ item.label }}</li>{% endfor %}</ul></details>{% endif %}
 <details><summary>Activity coverage</summary>
 {% for observation in p.observations %}<p>{{ observation.dataset|capitalize }} capture · {{ observation.oldest_date or 'Unknown' }} – {{ observation.newest_date or 'Unknown' }}</p>{% endfor %}
 <p>Observed overlap · {{ ranges(p.overlap) }}</p>
