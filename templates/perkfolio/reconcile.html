@@ -20,6 +20,11 @@
 {% endif %}
 <section class="pf-section" id="matches">
   <div class="pf-section-header"><div><h2>Reward matches</h2><p>{{ card.product.program.name }} · Variance is observed minus expected.</p></div></div>
+  {% for group in groups %}
+  <details class="pf-panel"><summary>{{ group|length }} {{ group[0].kind }} occurrences · {{ group[0].description|perkfolio_mask_ticket }} · {{ group[0].activity_date }}</summary>
+    <p>{{ group|selectattr('match')|list|length }} matched · {{ group[0].amount|perkfolio_number }} USD per occurrence · {{ group|sum(attribute='points')|perkfolio_number }} observed {{ unit }}</p>
+    <ul>{% for row in group %}<li><a href="{{ url_for('perkfolio.match', card_id=card.id, evidence_id=row.id) }}">{{ row.description|perkfolio_mask_ticket }} · {{ row.points|perkfolio_number }} {{ unit }}</a> · {{ row.posting_status }} · {{ match_labels[row.match.method] if row.match else 'Awaiting selection' }}</li>{% endfor %}</ul>
+  </details>{% endfor %}
   {% if evidence %}
   <div class="pf-scroll" tabindex="0" role="region" aria-label="Reward matches">
     <table class="pf-table">

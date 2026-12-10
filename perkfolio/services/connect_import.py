@@ -14,7 +14,7 @@ from app import db
 from ..importers.connect import parse_capture, timestamp, utc_stamp
 from ..models import (CardTransaction, HouseholdCard, HouseholdUser, ImportBatch, ObservedReward, ReviewItem,
                       RewardBalance, RewardEvidenceDecision, utcnow)
-from ..validation import InputError, fingerprint
+from ..validation import InputError, fingerprint, redact_airline_ticket
 from . import connect_matching, household_reset, connect_financial, reconciliation, reward_accounts
 from .connect_coverage import LABELS, assess, coverage_entry, overlap, purchase_status
 from .connect_rewards import RewardIndex
@@ -310,12 +310,12 @@ def plan_matches(card, plan, rewards, matched, touched_rewards, financial_order,
             issue = reconciliation._comparison_issue(evidence, decision.transaction, tolerance)
             if issue:
                 plan["details"].append(dict(dataset="earnings", status="review", date=str(evidence.activity_date),
-                    label=evidence.description, reason=issue[1], value=str(evidence.points), unit=card.product.program.unit))
+                    label=redact_airline_ticket(evidence.description), reason=issue[1], value=str(evidence.points), unit=card.product.program.unit))
         elif decision.issue and decision.issue[0] in {"ambiguous_match", "potential_match", "missing_transaction"} and (
                 evidence.id in touched_rewards or any(c.transaction.id in touched_txns for c in decision.alternatives)):
             uncertain.update(c.transaction.id for c in decision.alternatives)
             plan["counts"]["unmatched_rewards" if decision.issue[0] == "missing_transaction" else "ambiguous_matches"] += 1
-            plan["details"].append(dict(dataset="match", status="ambiguous", label=evidence.description,
+            plan["details"].append(dict(dataset="match", status="ambiguous", label=redact_airline_ticket(evidence.description),
                                         reason=decision.issue[1]))
 
     for t in txns.values():
@@ -329,7 +329,7 @@ def plan_matches(card, plan, rewards, matched, touched_rewards, financial_order,
         if t.id in touched_txns or status == "unexplained_purchase":
             plan["purchase_statuses"][status] += 1
         if status == "unexplained_purchase":
-            plan["details"].append(dict(dataset="coverage", status="review", label=t.description, date=str(t.transaction_date),
+            plan["details"].append(dict(dataset="coverage", status="review", label=redact_airline_ticket(t.description), date=str(t.transaction_date),
                                         reason=LABELS[status]))
     plan["counts"]["equivalent_group_matches"] = sum(method == "equivalent_group" for _, _, method in plan["matches"])
     for key in financial_order:
@@ -477,7 +477,7 @@ def apply_card(card, batch, plan, actor_id, tolerance):
         for txn in reconciliation._transactions(card.id):
             if (txn.kind in {"purchase", "refund"} and txn.calculation.total != 0 and not txn.match
                     and purchase_status(txn, plan["coverage"]["rewards"]) == "unexplained_purchase"):
-                desired[f"coverage:txn:{txn.id}"] = ("unexplained", f"{txn.transaction_date} · {txn.description} · Awaiting issuer evidence."[:255])
+                desired[f"coverage:txn:{txn.id}"] = ("unexplained", f"{txn.transaction_date} · {redact_airline_ticket(txn.description)} · Awaiting issuer evidence."[:255])
         reconciliation._save_reviews(card.id, desired, "coverage:")
     # Unresolved import conflicts survive a later partial capture.
     existing_reviews = {r.reference: r for r in ReviewItem.query.filter(

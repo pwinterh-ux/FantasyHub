@@ -228,7 +228,11 @@ def test_multicard_mixed_rewards_balances_and_isolation(app, importer):
     _, isolated = create_card(app, other, token, owner=2)
     path, sig = importer.prepare(data)
     assert importer.post(path, sig).status_code == 302
-    assert len(importer.receipt(path)["cards"]) == 4
+    receipt = importer.receipt(path)
+    assert len(receipt["cards"]) == 4
+    programs = {row["unit"]: row for row in receipt["program_balances"]}
+    assert programs["points"]["accounts"] == 2 and programs["miles"]["accounts"] == 1
+    assert all(Decimal(row["projected"]) == 0 for row in programs.values())
     with app.app_context():
         assert ObservedReward.query.count() == 8 and CardTransaction.query.count() == 18
         assert CardTransaction.query.filter_by(card_id=isolated).count() == 0

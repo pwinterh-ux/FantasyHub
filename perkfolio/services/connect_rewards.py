@@ -70,6 +70,17 @@ class RewardIndex:
             return (1 if fits and component_match else 2 if fits else 3), index
         return sorted(enumerate(rows), key=priority)
 
+    def has_possible_duplicate(self, probe):
+        day, merchant, kind, amount = natural(probe)
+        for other in self.names[day, kind, amount] - {merchant}:
+            truncated = possible_display_change(merchant, other)
+            for peer in self.similar[day, other, kind, amount]:
+                if peer.id not in self.prior or peer.id in self.claimed:
+                    continue
+                if truncated or (peer.source and peer.source != "connect_json" and peer.points == probe.points):
+                    return True
+        return False
+
     def compare(self, raw, unit, counts, stale, stamp):
         fields = normalized(raw, unit)
         key = _evidence_key(fields)
@@ -107,11 +118,8 @@ class RewardIndex:
                 return "ambiguous", None, {}, "Reward values or components differ for a possible existing occurrence."
         changes = {}
         if target is None:
-            day, merchant, kind, amount = natural(probe)
-            if not reference and any(possible_display_change(merchant, other)
-                    and any(p.id in self.prior and p.id not in self.claimed for p in self.similar[day, other, kind, amount])
-                    for other in self.names[day, kind, amount] if other != merchant):
-                return "ambiguous", None, {}, "A similar reward has incomplete merchant or ticket detail."
+            if not reference and self.has_possible_duplicate(probe):
+                return "ambiguous", None, {}, "A same-date reward has different merchant or ticket evidence."
             probe.occurrence = self.max_occurrence[key] + 1
             probe.id = self.next_id
             self.next_id -= 1

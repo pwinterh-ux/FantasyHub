@@ -360,3 +360,23 @@ def test_matching_leaves_same_day_repeated_purchases_for_review(api):
     assert [row["reward_record_id"] for row in proposed["potential"]] == ["r2", "r3"]
     assert all(len(row["candidate_financial_record_ids"]) == 2 for row in proposed["potential"])
     assert proposed["unmatched_reward_record_ids"] == ["r4"]
+
+
+def test_merchant_normalization_contract(api):
+    from perkfolio.validation import canonical_merchant
+    cases = {
+        "SHUTTERFLY, INC.": "SHUTTERFLY",
+        "OPENAI *CHATGPT SUBSCR": "CHATGPT",
+        "CHIPOTLE MEX GR ONLINE": "CHIPOTLE",
+        "Murmann Dental Health Cent": "MURMANN DENTAL HEALTH",
+        "SQ *Garden Cafe LLC": "GARDEN CAFE",
+        "Comcast / Xfinity": "COMCAST",
+        "Studio 54": "STUDIO 54",
+        "United Airlines Ticket ••••1001": "UNITED TICKET 1001",
+        "UNITED TICKET XXXXXXXXX1002": "UNITED TICKET 1002",
+    }
+    javascript = api("""async names => {
+      const {merchant} = await import('../capture/matching.js');
+      return names.map(merchant);
+    }""", list(cases))
+    assert javascript == [canonical_merchant(name) for name in cases] == list(cases.values())

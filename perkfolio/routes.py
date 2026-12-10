@@ -868,7 +868,8 @@ def _show_reconcile(card, paste_error=None):
     selected = next((cycle for cycle in cycles if cycle.closing_on.isoformat() == closing), None)
     prefill = {bucket.kind: bucket.observed for bucket in selected.buckets} if selected else {}
     return render_template("perkfolio/reconcile.html", card=card, evidence=evidence, adapter=adapters_for(card.product),
-                           reviews=reconciliation.active_reviews(card.id), cycles=cycles, selected=selected, prefill=prefill,
+                           reviews=reconciliation.active_reviews(card.id), groups=reconciliation.repeated_reward_groups(evidence),
+                           cycles=cycles, selected=selected, prefill=prefill,
                            statement_buckets=reconciliation.BUCKETS, evidence_kinds=EVIDENCE_KINDS,
                            statement_causes=reconciliation.REVIEW_CAUSES,
                            default_tolerance=_tolerance(), paste_error=paste_error, max_evidence_text=MAX_EVIDENCE_TEXT)

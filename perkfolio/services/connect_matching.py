@@ -79,9 +79,10 @@ def supplement(decisions, transactions, financial_order, reward_order, rewards, 
             continue
         if ids & financial_refs or indexes & rewards.bound:
             continue
-        financial_values = {(t.post_date, t.issuer_category, t.source_type,
+        financial_values = {(t.description.casefold().strip(), t.post_date, t.issuer_category, t.source_type,
                              t.calculation.total if t.calculation else None) for t in txns}
-        reward_values = {(e.points, e.multiplier, e.posting_status, str(rewards.components.get(e.id, []))) for e in group}
+        reward_values = {(e.description.casefold().strip(), e.points, e.multiplier, e.posting_status,
+                          str(rewards.components.get(e.id, []))) for e in group}
         if len(financial_values) == len(reward_values) == 1:
             for evidence, transaction in zip(sorted(group, key=lambda e: e.id), txns, strict=True):
                 decisions[evidence] = MatchDecision(transaction, "equivalent_group")

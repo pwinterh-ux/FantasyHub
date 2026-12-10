@@ -366,6 +366,15 @@ def _rank_candidates(evidence, by_date):
     return sorted(candidates, key=lambda candidate: (-candidate.score, candidate.transaction.id))
 
 
+def repeated_reward_groups(observed):
+    groups = defaultdict(list)
+    for row in observed:
+        if (row.kind in REWARD_TRANSACTION_KINDS and not row.withdrawn_at
+                and (not row.match or row.match.method == "equivalent_group")):
+            groups[row.activity_date, canonical_merchant(row.description), row.kind, row.amount].append(row)
+    return [rows for rows in groups.values() if len(rows) > 1]
+
+
 def manual_candidates(evidence):
     return _rank_candidates(evidence, _candidate_index(_transactions(evidence.card_id)))[:POTENTIAL_MAX_CANDIDATES]
 
