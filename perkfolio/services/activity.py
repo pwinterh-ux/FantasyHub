@@ -3,14 +3,15 @@ from collections import defaultdict
 from dataclasses import dataclass
 from decimal import Decimal
 
+from sqlalchemy import func, select
 from sqlalchemy.orm import joinedload, selectinload
 
 from ..models import (
-    CardTransaction, HouseholdCard, ObservedReward, ReconciliationCycle, ReviewItem, RewardCalculation, RewardMatch,
+    CardTransaction, HouseholdCard, ImportBatch, ObservedReward, ReconciliationCycle, ReviewItem, RewardCalculation, RewardMatch,
     RewardProgram,
 )
 from ..validation import ACCOUNT_REWARD_KINDS, REWARD_TRANSACTION_KINDS
-from . import reconciliation
+from . import connect_coverage, reconciliation
 
 ACTIVITY_KINDS = {
     "rewards": "Rewards activity — purchases and refunds", "purchase": "Purchases", "refund": "Refunds/returns",
@@ -36,6 +37,7 @@ class ActivityRow:
     card: HouseholdCard
     record: CardTransaction | ObservedReward
     status: str
+    issuer_status: str | None = None
 
     @property
     def date(self):
@@ -64,6 +66,13 @@ def household_activity(cards, kind, status):
         joinedload(CardTransaction.calculation).selectinload(RewardCalculation.components),
         joinedload(CardTransaction.match).joinedload(RewardMatch.evidence),
     )
+    coverage = {}
+    latest = select(func.max(ImportBatch.id)).where(
+        ImportBatch.card_id.in_(by_card), ImportBatch.mapping_version == "perkfolio-connect-v1",
+        ImportBatch.state == "confirmed").group_by(ImportBatch.card_id)
+    for card_id, payload in ImportBatch.query.with_entities(ImportBatch.card_id, ImportBatch.preview).filter(ImportBatch.id.in_(latest)):
+        if payload and "card_evidence" in payload:
+            coverage[card_id] = payload["card_evidence"]["coverage"]["rewards"]
     rows = []
     for txn in transactions:
         card = by_card[txn.card_id]
@@ -81,7 +90,14 @@ def household_activity(cards, kind, status):
                 summary.observed = (summary.observed or Decimal("0")) + observed
                 summary.variance = (summary.variance or Decimal("0")) + observed - txn.calculation.total
         if (kind in {"all", txn.kind} or (kind == "rewards" and eligible)) and (not status or status == txn_status):
-            rows.append(ActivityRow(card, txn, txn_status))
+            issuer_status = None
+            if eligible and card.id in coverage:
+                issuer_status = connect_coverage.purchase_status(txn, coverage[card.id])
+                review = reviews[card.id].get(f"match:txn:{txn.id}")
+                if review and review.cause in {"potential_match", "ambiguous_match"}:
+                    issuer_status = "ambiguous_identity"
+                issuer_status = connect_coverage.LABELS[issuer_status]
+            rows.append(ActivityRow(card, txn, txn_status, issuer_status))
 
     if kind in {"account", "all"} and status in {"", "account_activity"}:
         account_activity = ObservedReward.query.filter(

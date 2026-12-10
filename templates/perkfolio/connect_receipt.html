@@ -4,7 +4,10 @@
 <header class="pf-top"><div><h1>Import confirmed</h1>
 <p>{{ household.name }} · Import #{{ receipt.import_id }} · {{ receipt.imported_at }}</p></div></header>
 {% for card in receipt.cards %}<section class="pf-panel"><h2>{{ card.product }} · {{ card.last_four }}</h2>
-<p>{{ card.datasets|join(', ') }} · {{ card.counts.get('new', 0) }} new · {{ card.counts.get('unchanged', 0) }} unchanged · {{ card.counts.get('enriched', 0) + card.counts.get('updated', 0) }} enriched or updated · {{ card.matches }} reward matches</p>
+{% if 'net_spending' in card %}<p>{{ card.counts.get('financial_new', 0) }} new transactions · {{ card.net_spending|float|perkfolio_money }} net spending · {{ card.counts.get('financial_unchanged', 0) }} unchanged transactions</p>
+<p>{{ card.counts.get('rewards_new', 0) }} new reward observations · {{ card.counts.get('rewards_updated', 0) }} updated · {{ card.matches }} reward matches</p>
+{% else %}<p>{{ card.datasets|join(', ') }} · {{ card.counts.get('new', 0) }} new · {{ card.counts.get('unchanged', 0) }} unchanged · {{ card.counts.get('enriched', 0) + card.counts.get('updated', 0) }} enriched or updated · {{ card.matches }} reward matches</p>{% endif %}
+{% if card.balances and card.balances.available.incoming is not none %}<p>Available after import · {{ card.balances.available.projected if card.balances.available.projected is not none else '—' }} {{ card.balances.unit }}{% if card.balances.pending.projected is not none %} · Pending {{ card.balances.pending.projected }}{% endif %}</p>{% endif %}
 {% for warning in card.warnings %}<p class="pf-warning">{{ warning }}</p>{% endfor %}
 {% if card.review %}<details><summary>{{ card.review|length }} items needing attention</summary><ul>{% for d in card.review %}<li>{{ d.label }} · {{ d.reason }}</li>{% endfor %}</ul></details>{% endif %}
 <a href="{{ url_for('perkfolio.reconcile', card_id=card.card_id) }}">Review rewards</a></section>{% endfor %}

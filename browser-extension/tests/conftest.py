@@ -135,4 +135,5 @@ def module_url(path):
     source = re.sub(
         r"""(from\s+['"])(\.[^'"]+)(['"])""", replace_import, path.read_text()
     )
-    return "data:text/javascript;base64," + base64.b64encode(source.encode()).decode()
+    mime = "application/json" if path.suffix == ".json" else "text/javascript"
+    return f"data:{mime};base64," + base64.b64encode(source.encode()).decode()

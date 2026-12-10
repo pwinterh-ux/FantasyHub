@@ -21,7 +21,11 @@
   </form>
   {% endif %}
 </section>
-{% if transaction_evidence and not evidence.withdrawn_at %}
+{% if transaction_evidence and not evidence.withdrawn_at and not evidence.match %}
+<form method="get" class="pf-form pf-section">
+  <label>Search transactions by merchant or transaction date<input type="search" name="q" value="{{ query }}" maxlength="255" placeholder="Merchant or YYYY-MM-DD"></label>
+  <button class="pf-button pf-secondary">Search this card</button>
+</form>
 <form class="pf-section pf-form-card pf-form" method="post">
   <h2>Confirm a transaction</h2>
   {{ csrf(token) }}
@@ -35,9 +39,18 @@
   {% else %}
     <p>No suggested transactions.</p>
   {% endif %}
-  <label>Transaction ID from Activity<input type="number" name="transaction_id" min="1" placeholder="Optional if a nearby transaction is selected"></label>
-  <label>Reason for manual confirmation<input name="reason" maxlength="255" required></label>
+  {% if results %}
+  <fieldset class="pf-match-options"><legend>{{ 'Search results' if query else 'Other transactions on the same date' }}</legend>
+    {% for txn in results %}<label class="pf-match-option">
+      <input type="radio" name="candidate" value="{{ txn.id }}"{% if txn.match %} disabled{% endif %}>
+      <span><strong>{{ txn.description|perkfolio_mask_ticket }}</strong>
+      <small>{{ txn.transaction_date }} transacted · {{ txn.post_date or '—' }} posted · {{ txn.original_amount|abs|perkfolio_money }}</small>
+      <small>{{ txn.calculation.total|perkfolio_number }} expected {{ card.product.program.unit }} · {{ 'Already matched' if txn.match else 'Unmatched' }}</small>
+      </span></label>{% endfor %}
+  </fieldset>{% endif %}
+  <label>Confirmation note (optional)<input name="reason" maxlength="255"></label>
   <button class="pf-button" name="action" value="match">Confirm match</button>
+  <a href="{{ url_for('perkfolio.reconcile', card_id=card.id, _anchor='matches') }}">Leave unmatched</a>
 </form>
 {% endif %}
 {% if evidence.duplicate_review == "required" and not evidence.withdrawn_at %}

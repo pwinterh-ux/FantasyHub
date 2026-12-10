@@ -137,7 +137,7 @@
             <td class="pf-number" role="cell" data-label="Observed">{{ (match.evidence.points if eligible and match else none)|perkfolio_number }}</td>
             <td class="pf-number" role="cell" data-label="Variance">{{ (match.evidence.points - calc.total if eligible and match else none)|perkfolio_number }}</td>
             {% endif %}
-            <td role="cell" data-label="Status">{% if eligible or entry.is_account %}{{ status(entry.status, activity_statuses) }}{% else %}—{% endif %}</td>
+            <td role="cell" data-label="Status">{% if eligible or entry.is_account %}{{ status(entry.status, activity_statuses) }}{% if entry.issuer_status %}<small>{{ entry.issuer_status }}</small>{% endif %}{% else %}—{% endif %}</td>
           </tr>
           {% endfor %}
         </tbody>

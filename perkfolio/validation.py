@@ -3,6 +3,7 @@ import hashlib
 import json
 import re
 import unicodedata
+from pathlib import Path
 from datetime import date
 from decimal import Decimal
 
@@ -69,8 +70,33 @@ def normalize_merchant(value):
     return " ".join(re.findall(r"[^\W_]+", value, flags=re.UNICODE))
 
 
+_ALIAS_PATH = Path(__file__).resolve().parents[1] / "browser-extension/capture/merchant-aliases.json"
+_MERCHANT_ALIASES = [(re.compile(pattern), name) for pattern, name in json.loads(_ALIAS_PATH.read_text())]
+_MASKED_TICKET = re.compile(r"^(UNITED|AMERICAN|SOUTHWEST)(?: AIR(?:LINES)?)?(?: TICKET)?\s*[X•●*]{2,}\s*(\d{4})$")
+
+
 def canonical_merchant(description):
-    return normalize_merchant(redact_airline_ticket(description))
+    raw = unicodedata.normalize("NFKC", redact_airline_ticket(description)).upper()
+    ticket = _MASKED_TICKET.fullmatch(raw.strip())
+    if ticket:
+        return " TICKET ".join(ticket.groups())
+    name = normalize_merchant(raw.replace("'", "").replace("’", "").replace("+", " PLUS "))
+    name = re.sub(r"^(?:SQ|TST|PAYPAL) (?=\S)", "", name)
+    name = re.sub(r"(?: (?:INC|LLC|INCORPORATED))+$", "", name)
+    name = re.sub(r"^(.{3,}) \1$", r"\1", name)
+    return next((alias for pattern, alias in _MERCHANT_ALIASES if pattern.search(name)), name)
+
+
+def possible_display_change(left, right):
+    """Flag missing airline detail or a statement truncation for identity review."""
+    if left == right:
+        return False
+    for short, long in ((left, right), (right, left)):
+        if " TICKET " in long and short in {long.split(" TICKET ")[0], long.split(" TICKET ")[0] + " AIRLINES"}:
+            return True
+        if len(short) >= 10 and len(short.split()) >= 2 and long.startswith(short) and not any(c.isdigit() for c in short):
+            return True
+    return False
 
 
 def decimal_input(value, label, quantum=MONEY):

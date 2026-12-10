@@ -1,5 +1,7 @@
 """Manual transport for the Connect import service."""
 from collections import Counter
+from decimal import Decimal
+from .services.connect_coverage import LABELS
 
 from flask import abort, g, jsonify, redirect, render_template, request, url_for
 from sqlalchemy.exc import IntegrityError, OperationalError
@@ -9,6 +11,7 @@ from . import perkfolio_bp
 from .importers.connect import MAX_BYTES
 from .models import ReviewItem, utcnow
 from .routes import _card, _household, _tolerance
+from .services import household_reset
 from .services import connect_import as service
 from .validation import InputError
 
@@ -24,6 +27,8 @@ def resolve_connect_review(card_id, review_id):
 
 @perkfolio_bp.post("/households/<int:household_id>/connect")
 def upload_connect(household_id):
+    db.session.rollback()
+    household_reset.lock_household(household_id)
     _household(household_id)
     upload = request.files.get("capture")
     if not upload:
@@ -79,5 +84,8 @@ def connect_preview(household_id, batch_id):
         return redirect(request.path)
     totals = sum((p["counts"] for p in plans), Counter())
     return render_template("perkfolio/connect_preview.html", household=household, resolved=resolved, plans=plans,
-                           totals=totals, signature=signature, message=message,
+                           totals=totals, signature=signature, message=message, coverage_labels=LABELS,
+                           spending=sum(Decimal(p["net_spending"]) for p in plans),
+                           balances={p["account_id"]: p["balance_summary"] for p in plans if p["balance_summary"]}.values(),
+                           exceptions=sum(d["status"] in {"ambiguous", "rejected", "review"} for p in plans for d in p["details"]),
                            gaps=any(p["warnings"] for p in plans)), status

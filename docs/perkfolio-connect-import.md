@@ -81,3 +81,53 @@ Existing CSV writers can still provide all four fields after migration. Before a
 - [ ] Import a narrower or older capture. Check a purchase whose reward has fallen outside Chase’s rolling window and confirm its original match and reward amount. Check that any outstanding gap persists until sufficient coverage arrives.
 - [ ] Import an overlapping Chase CSV. Verify the enriched transaction ID, post date, cycle, expected rewards, and the retained historical CSV values. Verify posted-date statement totals and purchase-date spending independently.
 - [ ] Review unresolved items on the card. Keep the export, receipts, credentials and identifying screenshots out of the repository and PR.
+
+## Connect-first reconciliation release
+
+Choose **Import transactions with Connect** from a card, or **Imports & review** for a household. Upload the JSON once. The household preview separates new transactions, net new purchase spending, recognized transactions, issuer observations, automatic matches and outstanding exceptions. Account balances show the current, incoming and projected amounts in each program's currency. Cards that share an account contribute one balance. Expand a card's changes or coverage to inspect the source evidence. CSV and issuer text paste remain under **Advanced imports**.
+
+The backend and extension use the same merchant alias list. Matching compares historical descriptions at read time, preserving stored fingerprints, display descriptions, posting dates, rule selectors and confirmed links. It validates proposals against its own assignments. Repeated rows consume separate occurrences in each snapshot. Same-status and reference-backed observations take precedence over pending-to-posted updates. Component evidence is kept in the card's confirmed import metadata.
+
+The backend can use two neighboring matches when one purchase between them has a reciprocal, unique card/type/date/amount correspondence. Payments and account-only rewards are excluded. A complete equivalent group with equal counts, posting states, reward values and components can reconcile at group level. The database keeps one link per occurrence and identifies the method as **Equivalent purchase group**. The links do not establish individual issuer attribution. Conflicting totals, components or references, incomplete groups, unconfirmed truncations, and unresolved dates may need review. Use **Match rewards** to select a ranked candidate, search the card's transactions or leave the observation unmatched. Clear a confirmed match explicitly before reassigning it.
+
+Observed date ranges and their overlap describe captured activity. Verified coverage needs the issuer completeness checks or a valid account attestation. A covered purchase still missing issuer evidence more than three days after its posting or transaction date can appear as an unexplained purchase. That waiting period is a review heuristic. Partial ranges may leave a purchase awaiting evidence. A purchase before rewards history retains its calculated amount. Neither an absent observation nor a balance change counts as an observed earning.
+
+### Reset household activity
+
+In **Household settings**, expand **Reset household activity**. Check the household name and affected counts, type `RESET`, then submit. This clears the household's ledger, calculations and audits, observations and components, balances, coverage, receipts and previews, reconciliations, review items and transfer matches. Applied rules retain their proposal terms and decisions with obsolete evidence detached. Cards, account links, members, catalog, benefits, offers and dates survive.
+
+New household creators can reset their household. A RosterDash administrator also needs membership in the selected household. On upgrade, a legacy household with a single login can reset immediately. For an existing shared household with no recorded administrator, a RosterDash administrator who belongs to it can perform the reset. Other shared logins retain their existing everyday editing permissions.
+
+### Deploy this release to staging after review and merge
+
+For a staging database already on PR #58, the only new schema object is `perkfolio_household_activity_controls`. The rerunnable project migration creates it without rewriting historical activity. Both administrator identity and reset generation must outlive the batches and receipts deleted by reset.
+
+In the PythonAnywhere staging Bash console, use the source and virtualenv listed on the staging Web tab, with its usual staging database configuration loaded.
+
+```bash
+(
+  set -eu
+  read -r -p 'Staging checkout directory: ' PF_STAGE_SOURCE
+  read -r -p 'Staging virtualenv directory: ' PF_STAGE_VENV
+  read -r -p 'Exact staging database name: ' PF_STAGE_DB
+  cd "$PF_STAGE_SOURCE"
+  test "$(git branch --show-current)" = stage
+  test -z "$(git status --porcelain)"
+  git fetch origin stage
+  git merge --ff-only origin/stage
+  "$PF_STAGE_VENV/bin/python" -m pip install -r requirements.txt
+  "$PF_STAGE_VENV/bin/python" -m scripts.migrate_perkfolio --database "$PF_STAGE_DB"
+  "$PF_STAGE_VENV/bin/python" -m pytest -q tests/test_perkfolio*.py
+)
+```
+
+Run the browser tests on a validation host with Playwright and Chromium installed. Reload the staging app from the Web tab after the migration and regressions succeed. The migration also supports a fresh installation. A code rollback can retain the additive table. A reset permanently removes the selected household's activity.
+
+### Owner verification on a disposable staging household
+
+- [ ] Import the synthetic multi-card capture. Compare new net spending, recognized transactions, shared account balances, separate miles/points and pending amounts. Verify Activity is unchanged until confirmation.
+- [ ] Confirm once, inspect the JSON receipt and repeat the import. Both financial and rewards new counts should be zero. Repeat with changed local UUIDs, punctuation and equivalent ticket masks.
+- [ ] Check repeated airline purchases and mixed pending/posted activity. Confirm that all occurrences remain and pending transitions retain existing links. Check differently valued groups stay in review.
+- [ ] Compare historical calculated-only purchases with an unexplained purchase inside verified rewards coverage. Open an unmatched observation, search the card's transactions, select a candidate and confirm.
+- [ ] Open a preview in a second tab. Reset the disposable household after checking its name. Verify the old preview fails, the card IDs, approved rules and shared accounts survive, and a second household is untouched.
+- [ ] Import the full capture into the reset household and repeat it. Check initial counts and idempotency at desktop and mobile widths.

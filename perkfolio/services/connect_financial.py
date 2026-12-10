@@ -7,7 +7,7 @@ from sqlalchemy import or_
 from sqlalchemy.orm import joinedload
 
 from ..models import CardTransaction
-from ..validation import canonical_merchant
+from ..validation import canonical_merchant, possible_display_change
 
 
 def ledger_rows(card_id, rows, references):
@@ -69,7 +69,7 @@ def compare(rows, existing, *, csv=False, references=None):
             txn = by_id.get(references[reference])
             claimed.add(references[reference])
             if (not txn or str(txn.transaction_date) != row["transaction_date"]
-                    or canonical_merchant(txn.description) != row["merchant"]
+                    or canonical_merchant(txn.description) != canonical_merchant(row["description"])
                     or not compatible_kind(txn.kind, row["kind"], txn.original_amount)
                     or row["post_date"] and txn.post_date and row["post_date"] != str(txn.post_date)):
                 decisions[i] = ("ambiguous", txn, {}, "Issuer ID conflicts with existing transaction identity.")
@@ -85,7 +85,7 @@ def compare(rows, existing, *, csv=False, references=None):
             status = "updated" if "original_amount" in changes else "enriched" if changes else "unchanged"
             decisions[i] = ("ambiguous" if conflict else status, txn, changes, conflict)
         else:
-            incoming[identity(row["transaction_date"], row["merchant"], row["original_amount"])].append(i)
+            incoming[identity(row["transaction_date"], canonical_merchant(row["description"]), row["original_amount"])].append(i)
     groups = defaultdict(list)
     for txn in existing:
         if txn.id not in claimed:
@@ -132,4 +132,16 @@ def compare(rows, existing, *, csv=False, references=None):
                     consumed.add(txn.id)
                     decisions[i] = ("enriched" if changes else "unchanged", txn, changes, "")
             remaining = [t for t in remaining if t.id not in consumed]
+    used = {txn.id for status, txn, _, _ in decisions.values() if txn and status != "new"}
+    by_amount = defaultdict(set)
+    for txn in existing:
+        if txn.id not in used:
+            by_amount[str(txn.transaction_date), txn.original_amount].add(canonical_merchant(txn.description))
+    for i, (status, _, _, _) in list(decisions.items()):
+        if status != "new" or rows[i].get("issuer_reference"):
+            continue
+        row = rows[i]
+        name = canonical_merchant(row["description"])
+        if any(possible_display_change(name, other) for other in by_amount[row["transaction_date"], Decimal(row["original_amount"])]):
+            decisions[i] = ("ambiguous", None, {}, "A similar existing transaction has incomplete merchant or ticket detail.")
     return decisions

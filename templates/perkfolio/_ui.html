@@ -13,7 +13,7 @@
     <small>#{{ txn.id }} · {{ txn.transaction_date }} transacted · {{ txn.post_date if txn.post_date is not none else '—' }} posted</small>
     <small>${{ txn.original_amount|abs|perkfolio_number }} · {{ txn.calculation.total|perkfolio_number }} expected {{ unit }}</small>
     <small>Evidence date difference {{ '%+d'|format(candidate.date_difference) }} days from transaction{% if candidate.post_date_difference is not none %}, {{ '%+d'|format(candidate.post_date_difference) }} from post{% endif %} · Amount difference ${{ candidate.amount_difference|perkfolio_number }}</small>
-    <small>Description similarity {{ candidate.similarity }}% · Score {{ candidate.score }}/100</small>
+    <small>Unmatched · Description similarity {{ candidate.similarity }}% · Score {{ candidate.score }}/100</small>
   </span>
 </label>
 {% endmacro %}
@@ -43,7 +43,8 @@
   <a class="pf-link" href="{{ url_for('perkfolio.index', household=card.household_id, card=card.id) }}">{{ 'Return to card activity' if page == 'import' else 'View activity' }}</a>
   {% endif %}
   {% if page != 'import' %}
-  <a class="pf-button" href="{{ url_for('perkfolio.import_activity', card_id=card.id) }}">Import transactions</a>
+  <a class="pf-button" href="{{ url_for('perkfolio.imports_review', household=card.household_id, _anchor='connect') }}">Import transactions with Connect</a>
+  {% if page == 'management' %}<details><summary>Advanced import</summary><a href="{{ url_for('perkfolio.import_activity', card_id=card.id) }}">Import CSV</a></details>{% endif %}
   {% endif %}
   <a class="pf-link" href="{{ url_for('perkfolio.reconcile', card_id=card.id) }}">Match rewards</a>
   <a class="pf-link" href="{{ url_for('perkfolio.card_rules', card_id=card.id) }}">Card rules</a>

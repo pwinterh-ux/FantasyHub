@@ -1,10 +1,8 @@
 {% extends "perkfolio/base.html" %}
 {% from "perkfolio/_ui.html" import csrf %}
 {% block pf_title %}Review Connect import{% endblock %}
-{% macro counts(c) %}
-<table class="pf-table"><thead><tr>{% for label in ['Financial', 'Rewards', 'New', 'Unchanged', 'Enriched', 'Updated', 'Conflicts', 'Rejected', 'Balances'] %}<th>{{ label }}</th>{% endfor %}</tr></thead>
-<tbody><tr>{% for key in ['financial', 'rewards', 'new', 'unchanged', 'enriched', 'updated', 'ambiguous', 'rejected', 'balance_snapshots'] %}<td>{{ c.get(key, 0) }}</td>{% endfor %}</tr></tbody></table>
-{% endmacro %}
+{% macro metric(label, value) %}<article><p>{{ label }}</p><strong>{{ value }}</strong></article>{% endmacro %}
+{% macro ranges(items) %}{% for start, end in items %}{{ start }} – {{ end }}{{ ', ' if not loop.last }}{% else %}Unknown{% endfor %}{% endmacro %}
 {% block panel %}
 <header class="pf-top"><div><h1>Review Connect import</h1><p>{{ household.name }}</p></div></header>
 {% if message %}<p class="pf-alert" role="alert">{{ message }}</p>{% endif %}
@@ -20,17 +18,39 @@
   <button class="pf-button" name="action" value="map">Review mapped cards</button>
 </form>
 {% else %}
-<section class="pf-panel"><h2>Household totals</h2><div class="pf-scroll">{{ counts(totals) }}</div>
-<p>{{ plans|map(attribute='matches')|map('length')|sum }} proposed reward matches · {{ totals.get('ambiguous_matches', 0) }} matches requiring review · {{ plans|map(attribute='warnings')|map('length')|sum }} coverage warnings</p></section>
-{% for p in plans %}{% set card = resolved[loop.index0][1] %}
-<section class="pf-panel pf-detail-panel"><h2>{{ card.product.name }} · {{ card.last_four }}</h2>
-<p>{{ card.owner.name }} · {{ p.attribution|capitalize }} card mapping</p>
-<div class="pf-scroll">{{ counts(p.counts) }}</div>
-<p>{{ p.matches|length }} verified match proposals · {{ p.counts.get('ambiguous_matches', 0) }} matches requiring review</p>
+<section aria-label="Household totals" class="pf-metrics">
+{{ metric('New transactions', totals.financial_new or 0) }}
+{{ metric('New net purchase spending', spending|perkfolio_money) }}
+{{ metric('Transactions recognized', (totals.financial_unchanged or 0) + (totals.financial_enriched or 0) + (totals.financial_updated or 0)) }}
+{{ metric('New or updated reward observations', (totals.rewards_new or 0) + (totals.rewards_updated or 0)) }}
+{{ metric('Automatically matched rewards', plans|map(attribute='matches')|map('length')|sum) }}
+{{ metric('Items to review', exceptions) }}
+</section>
+{% for program in plans[0].program_balances %}<section class="pf-panel"><h2>{{ program.program }} available {{ program.unit }}</h2>
+<p>Household total across {{ program.accounts }} {{ 'account' if program.accounts == 1 else 'accounts' }} · Current {{ program.current if program.current is not none else 'Unknown' }} · After import {{ program.projected if program.projected is not none else 'Incomplete balance history' }}</p></section>{% endfor %}
+{% for account in balances if account.available.incoming is not none or account.pending.incoming is not none or account.available.conflict or account.pending.conflict %}
+<section class="pf-panel"><h2>{{ account.program }} balance</h2>
+<p>Cards ending {{ account.cards|join(', ') }}</p>
+{% for name in ['available', 'pending'] %}{% set scope = account[name] %}
+<p><strong>{{ name|capitalize }} {{ account.unit }}</strong> · Current {{ scope.current|perkfolio_number }} · Incoming {{ scope.incoming|perkfolio_number }} · After import {{ scope.projected|perkfolio_number }}{% if scope.conflict %} · Conflicting observations{% endif %}</p>
+{% endfor %}</section>{% endfor %}
+{% for p in plans %}{% set card = resolved[loop.index0][1] %}{% set c = p.counts %}
+<section class="pf-panel pf-detail-panel"><h2>{{ card.product.name }} · •••• {{ card.last_four }}</h2>
+<p>{{ card.owner.name }} · {{ c.financial_new or 0 }} new transactions · {{ p.net_spending|float|perkfolio_money }} net spending</p>
+<p>{{ c.financial_unchanged or 0 }} unchanged · {{ (c.financial_enriched or 0) + (c.financial_updated or 0) }} enriched or updated · {{ p.matches|length }} rewards matched · {{ (c.ambiguous_matches or 0) + (c.unmatched_rewards or 0) + (c.rewards_ambiguous or 0) + (c.rewards_rejected or 0) }} rewards to review</p>
+{% if c.equivalent_group_matches %}<p>{{ c.equivalent_group_matches }} purchases reconciled in equivalent groups. Individual issuer assignments are unspecified.</p>{% endif %}
+{% if p.snapshot_evidence %}<p>Incoming {{ card.product.program.unit }} · Available {{ p.snapshot_evidence.available_rewards if p.snapshot_evidence.available_rewards is not none else '—' }} · Pending {{ p.snapshot_evidence.pending_rewards if p.snapshot_evidence.pending_rewards is not none else '—' }}</p>{% endif %}
 {% for warning in p.warnings %}<p class="pf-warning">{{ warning }}</p>{% endfor %}
-{% if p.details %}<details><summary>Changes and review items ({{ p.details|length }})</summary>
-<ul>{% for item in p.details %}<li>{{ item.dataset|capitalize }} · {{ item.date or '' }} {{ item.label }}{% if item.value is defined and item.value is not none %} · {{ item.value }} {{ item.unit }}{% endif %} · {{ item.status }}{% if item.reason %} · {{ item.reason }}{% endif %}</li>{% endfor %}</ul></details>{% endif %}
-</section>{% endfor %}
+{% for title, statuses in [('Review items', ['ambiguous','rejected','review']), ('New activity', ['new']), ('Updated activity', ['enriched','updated'])] %}
+{% set items = p.details|selectattr('status', 'in', statuses)|list %}{% if items %}
+<details><summary>{{ title }} ({{ items|length }})</summary><ul>{% for item in items %}<li>{{ item.dataset|capitalize }} · {{ item.date or '' }} {{ item.label }}{% if item.value is defined and item.value is not none %} · {{ item.value }} {{ item.unit }}{% endif %}{% if item.reason %} · {{ item.reason }}{% endif %}</li>{% endfor %}</ul></details>{% endif %}
+{% endfor %}
+<details><summary>Activity coverage</summary>
+{% for observation in p.observations %}<p>{{ observation.dataset|capitalize }} capture · {{ observation.oldest_date or 'Unknown' }} – {{ observation.newest_date or 'Unknown' }}</p>{% endfor %}
+<p>Observed overlap · {{ ranges(p.overlap) }}</p>
+{% for dataset, coverage in p.coverage.items() %}<p>Verified {{ dataset }} intervals · {{ ranges(coverage.verified) }}</p>{% endfor %}
+{% for key, count in p.purchase_statuses.items() %}<p>{{ coverage_labels[key] }} · {{ count }}</p>{% endfor %}
+</details></section>{% endfor %}
 {% if totals.get('ambiguous') or totals.get('rejected') %}<p>Confirmation skips conflicting and rejected rows. You can review conflicts on the card’s Match rewards page.</p>{% endif %}
 <form class="pf-form" method="post">{{ csrf(token) }}<input name="signature" type="hidden" value="{{ signature }}">
 {% if gaps %}<label><input type="checkbox" name="acknowledge" value="yes" required> I acknowledge the potential coverage gaps.</label>{% endif %}

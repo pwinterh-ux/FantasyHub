@@ -7,7 +7,7 @@ from decimal import Decimal
 from app import db
 from ..models import CardTransaction, ImportBatch, utcnow
 from ..validation import InputError, canonical_merchant, fingerprint
-from . import connect_financial
+from . import connect_financial, household_reset
 from .reward_engine import calculate, recalculate
 
 PREVIEW_LIFETIME = timedelta(hours=1)
@@ -35,18 +35,19 @@ def _csv_comparison(card_id, rows):
         merchant = canonical_merchant(row.description)
         txn_date, post_date = row.transaction_date.isoformat(), row.post_date.isoformat() if row.post_date else None
         amount = str(row.original_amount)
-        key = row.fingerprint
-        if merchant != row.merchant:
-            # Compare using the current merchant fingerprint without changing the ledger.
-            other_type = (row.source_type or "").strip().casefold() if row.kind == "other" else None
-            key = fingerprint(txn_date, post_date, merchant, row.kind, amount, other_type)
-        exact[key] += 1
-        dates_by_identity[(txn_date, merchant, row.kind, amount)].add(post_date)
+        other_type = (row.source_type or "").strip().casefold() if row.kind == "other" else None
+        exact[txn_date, post_date, merchant, row.kind, amount, other_type] += 1
+        dates_by_identity[txn_date, merchant, row.kind, amount].add(post_date)
 
     candidates = {}
+    incoming = Counter()
     for row in rows:
-        identity = tuple(row[field] for field in ("transaction_date", "merchant", "kind", "original_amount"))
-        if row["occurrence"] <= exact[row["fingerprint"]]:
+        merchant = canonical_merchant(row["description"])
+        identity = row["transaction_date"], merchant, row["kind"], row["original_amount"]
+        other_type = row["source_type"].strip().casefold() if row["kind"] == "other" else None
+        key = row["transaction_date"], row["post_date"], merchant, row["kind"], row["original_amount"], other_type
+        incoming[key] += 1
+        if incoming[key] <= exact[key]:
             candidates[row["source_row"]] = "Same normalized transaction exists"
         elif dates_by_identity[identity] - {row["post_date"]}:
             candidates[row["source_row"]] = "Same date, merchant and amount with a different post date"
@@ -85,7 +86,7 @@ def create_preview(card, user_id, filename, file_hash, rows, mapping_version, *,
     batch = ImportBatch(
         card_id=card.id, uploaded_by=user_id, filename=filename, file_hash=file_hash, mapping_version=mapping_version,
         state=PREVIEW_STATE, row_count=len(rows), duplicate_count=len(candidates),
-        preview=dict(rows=rows, source_filename=source_filename, verification=verification,
+        preview=dict(generation=household_reset.generation(card.household_id), rows=rows, source_filename=source_filename, verification=verification,
                      last_four=card.last_four, owner_id=card.owner_id),
     )
     db.session.add(batch)

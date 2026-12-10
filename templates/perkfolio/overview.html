@@ -176,7 +176,7 @@
         <li><a href="{{ rewards_url }}"><span><strong>{{ missing }} {{ 'account needs' if missing == 1 else 'accounts need' }} a balance</strong><small>Record the latest figures from your issuer.</small></span><span aria-hidden="true">→</span></a></li>
         {% endif %}
         {% if readiness.unimported %}
-        <li><a href="{{ imports_url }}"><span><strong>{{ readiness.unimported }} {{ 'card has' if readiness.unimported == 1 else 'cards have' }} no transaction imports</strong><small>Import a CSV to add card activity.</small></span><span aria-hidden="true">→</span></a></li>
+        <li><a href="{{ imports_url }}"><span><strong>{{ readiness.unimported }} {{ 'card has' if readiness.unimported == 1 else 'cards have' }} no transaction imports</strong><small>Upload a Perkfolio Connect capture.</small></span><span aria-hidden="true">→</span></a></li>
         {% endif %}
       </ul>
       {% else %}

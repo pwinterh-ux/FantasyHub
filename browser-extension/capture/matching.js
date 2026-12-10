@@ -1,48 +1,19 @@
 // Proposals only. Preserve both source datasets and never merge records here.
-const canon = (s) =>
-  String(s ?? "")
-    .normalize("NFKC")
-    .toUpperCase()
-    .replace(/['’]/g, "")
-    .replace(/\+/g, " PLUS ")
-    .replace(/[^A-Z0-9 ]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-const aliases = [
-  [/^CHIPOTLE\b/, "CHIPOTLE"],
-  [/^DOMINOS\b/, "DOMINOS"],
-  [/^LOVES\b/, "LOVES"],
-  [/^COOPERS HAWK\b/, "COOPERS HAWK"],
-  [/^MCDONALDS\b/, "MCDONALDS"],
-  [/^WENDYS\b/, "WENDYS"],
-  [/^SHELL\b/, "SHELL"],
-  [/^DISNEY PLUS\b/, "DISNEY PLUS"],
-  [/^LYFT\b/, "LYFT"],
-  [/^COMCAST\b|^XFINITY\b/, "COMCAST"],
-  [/^DUNKIN\b/, "DUNKIN"],
-  [/^TACO BELL\b/, "TACO BELL"],
-  [/^CULVERS\b/, "CULVERS"],
-  [/^SPEEDWAY\b/, "SPEEDWAY"],
-  [/^SUNOCO\b/, "SUNOCO"],
-  [/^(?:\d+ )?GREAT CLIPS\b/, "GREAT CLIPS"],
-  [/^EXXON\b/, "EXXON"],
-  [/^UNITED (?:TICKET|AIRLINES)\b/, "UNITED AIRLINES"],
-  [/^AMERICAN (?:TICKET|AIRLINES|AIR(?:[0-9]+)?)\b/, "AMERICAN AIRLINES"],
-  [/^CASEYS\b/, "CASEYS"],
-  [/^UBER EATS\b/, "UBER EATS"],
-  [/^LAZY DOG RESTAURANT\b/, "LAZY DOG RESTAURANT"],
-  [/^ANSWERS IN GENESIS\b/, "ANSWERS IN GENESIS"],
-  [/^(?:TST )?BANDANAS MARYLAND\b/, "BANDANAS MARYLAND"],
-  [/^(?:TST )?NAYA MONTVALE NORT\b/, "NAYA MONTVALE NORT"],
-  [/^(?:SQ )?PARKER SHAVED ICE\b/, "PARKER SHAVED ICE"],
-  [/^(?:SQ )?LEVY(?: AT| NORTHWESTERN|$| )/, "LEVY"],
-  [/^(?:\d+ )?HILL COUNTRY\b/, "HILL COUNTRY"],
-  [/^ELIS CHEESECK B(?:\d+)?(?: |$)/, "ELIS CHEESECK B"],
-];
-const merchant = (s) => {
-  const n = canon(s);
-  return aliases.find(([re]) => re.test(n))?.[1] ?? n;
-};
+import patterns from "./merchant-aliases.json" with { type: "json" };
+
+const aliases = patterns.map(([pattern, name]) => [new RegExp(pattern), name]);
+
+export function merchant(value) {
+  const raw = String(value ?? "").normalize("NFKC").toUpperCase();
+  const ticket = raw.match(/^(UNITED|AMERICAN|SOUTHWEST)(?: AIR(?:LINES)?)?(?: TICKET)?\s*(?:[X•●*]{2,})\s*(\d{4})$/u);
+  if (ticket) return ticket[1] + " TICKET " + ticket[2];
+  const name = raw.replace(/['’]/g, "").replace(/\+/g, " PLUS ")
+    .replace(/[^\p{L}\p{N}]+/gu, " ").trim()
+    .replace(/^(?:SQ|TST|PAYPAL) (?=\S)/, "")
+    .replace(/(?: (?:INC|LLC|INCORPORATED))+$/, "")
+    .replace(/^(.{3,}) \1$/, "$1");
+  return aliases.find(([pattern]) => pattern.test(name))?.[1] ?? name;
+}
 function purchaseKey(date, amount) {
   if (!date || !/^-?\d+(?:\.\d{1,2})?$/.test(amount ?? "")) return null;
   const [whole, fraction = ""] = amount.replace(/^-/, "").split(".");
