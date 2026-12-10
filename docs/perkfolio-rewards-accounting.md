@@ -1,5 +1,7 @@
 # Perkfolio rewards accounting
 
+For Connect JSON upload, nullable posting fields, PythonAnywhere migration and the owner acceptance checks, see the [Connect importer guide](perkfolio-connect-import.md).
+
 Perkfolio calculates expected purchase rewards from catalog versions and card rules. It stores issuer observations in the existing `ObservedReward` table and links purchases and refunds through the existing `RewardMatch` records. Rewards-account balances are observations with their own history. Balance creation, coverage attestation, and reconciliation create no rewards evidence.
 
 ## Release scope

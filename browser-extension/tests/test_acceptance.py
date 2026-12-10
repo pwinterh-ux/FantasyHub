@@ -3,8 +3,10 @@ import json
 from pathlib import Path
 
 import pytest
+from playwright.sync_api import expect
 
 from perkfolio.importers.chase_rewards import parse_rewards_text
+from perkfolio.importers.connect import parse_capture
 
 
 @pytest.mark.parametrize("name,count,spending,unit,earned,net", [
@@ -12,10 +14,13 @@ from perkfolio.importers.chase_rewards import parse_rewards_text
     ("united-activity", 15, "1677.84", "miles", "1946.64", "1946.64"),
 ])
 def test_lists_and_actual_perkfolio_parser(api, name, count, spending, unit, earned, net):
-    card, text = api("""async name => {
+    session, text = api("""async name => {
       const s = save(newSession(), await sample(name));
-      return [report(s).cards[0], rewardsText(s.cards[0])];
+      return [report(s), rewardsText(s.cards[0])];
     }""", name)
+    normalized = parse_capture(json.dumps(session).encode())
+    assert len(normalized["cards"][0]["sets"][0]["records"]) == count
+    card = session["cards"][0]
     rows = card["activity_capture"]["records"]
     assert len({r["record_id"] for r in rows}) == len(rows) == count
     assert card["activity_capture"]["completeness"] == "complete_available_history"
@@ -155,14 +160,14 @@ def test_popup_reopen_download_and_clear(popup, tmp_path):
     page.get_by_text("Developer / manual inputs", exact=True).click()
     page.select_option("#sample", "household-balances")
     page.locator("#save").click()
-    page.wait_for_function("document.querySelector('#count').textContent === '3'")
+    expect(page.locator("#count")).to_have_text("3")
     url = page.url
     fresh = page.context.new_page()
     page.close()
     try:
         fresh.goto(url)
         fresh.locator("#reviewTab").click()
-        fresh.wait_for_function("document.querySelector('#count').textContent === '3'")
+        expect(fresh.locator("#count")).to_have_text("3")
         with fresh.expect_download() as result:
             fresh.locator("#downloadJson").click()
         file = tmp_path / "session.json"
@@ -262,7 +267,7 @@ def test_unattributed_detail_requires_confirmation(popup):
     page.get_by_text("Choose a session card for every dataset.", exact=True).wait_for()
     page.select_option("#target0", index=1)
     page.locator("#save").click()
-    page.wait_for_function("document.querySelector('#cardReview').textContent.includes('8 / 1')")
+    expect(page.locator("#cardReview")).to_contain_text("8 / 1")
 
 
 def test_all_movement_types_and_public_source_allowlist(api):

@@ -1,8 +1,10 @@
 """Apply product versions and persist a component snapshot at import."""
+from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 
 from sqlalchemy import or_
+from sqlalchemy.orm import selectinload
 
 from app import db
 from ..models import (
@@ -121,15 +123,42 @@ def applicable_card_rules(card, transaction, category):
             if rule_matches(rule.scope, rule.selector, transaction, category)]
 
 
-def calculate(card, transaction, *, preview_rule=None, omit_rule_id=None):
+@dataclass
+class CalculationRules:
+    """Read the applicable rule tables once for a batch on one card."""
+    versions: list
+    overrides: list
+    card_rules: list
+
+    @classmethod
+    def for_card(cls, card):
+        versions = ProductVersion.query.filter_by(product_id=card.product_id).options(
+            selectinload(ProductVersion.rules)).order_by(ProductVersion.effective_from.desc()).all()
+        overrides = CardRuleOverride.query.filter_by(card_id=card.id).order_by(CardRuleOverride.effective_from.desc()).all()
+        rules = CardEarningRule.query.filter_by(card_id=card.id, disabled_at=None).order_by(CardEarningRule.id).all()
+        return cls(versions, overrides, rules)
+
+    @staticmethod
+    def active(rows, day):
+        return (r for r in rows if (not r.effective_from or r.effective_from <= day)
+                and (not r.effective_through or r.effective_through >= day))
+
+
+def calculate(card, transaction, *, preview_rule=None, omit_rule_id=None, rules=None):
     on_date = transaction.transaction_date
-    version = _product_versions(card, on_date, on_date).first() if on_date >= _reward_start(card) else None
+    version = None
+    if on_date >= _reward_start(card):
+        version = (next(rules.active(rules.versions, on_date), None) if rules
+                   else _product_versions(card, on_date, on_date).first())
     category, source = _classify(transaction, version)
     eligible = transaction.kind in {"purchase", "refund"}
     override = None
     if eligible:
-        override = CardRuleOverride.query.filter_by(card_id=card.id, merchant=transaction.merchant).filter(
-            *_effective(CardRuleOverride, on_date)).order_by(CardRuleOverride.effective_from.desc()).first()
+        if rules:
+            override = next((r for r in rules.active(rules.overrides, on_date) if r.merchant == transaction.merchant), None)
+        else:
+            override = CardRuleOverride.query.filter_by(card_id=card.id, merchant=transaction.merchant).filter(
+                *_effective(CardRuleOverride, on_date)).order_by(CardRuleOverride.effective_from.desc()).first()
         if override:
             category, source = override.category, "household_override"
 
@@ -143,7 +172,9 @@ def calculate(card, transaction, *, preview_rule=None, omit_rule_id=None):
     )
     if not eligible or not version:
         return result
-    selected = [rule for rule in applicable_card_rules(card, transaction, category) if rule.id != omit_rule_id
+    applicable = ([r for r in rules.active(rules.card_rules, on_date) if rule_matches(r.scope, r.selector, transaction, category)]
+                  if rules else applicable_card_rules(card, transaction, category))
+    selected = [rule for rule in applicable if rule.id != omit_rule_id
                 and (preview_rule is None or rule.proposal_id != preview_rule.proposal_id)]
     if preview_rule and rule_matches(preview_rule.scope, preview_rule.selector, transaction, category):
         selected.append(preview_rule)

@@ -33,8 +33,8 @@
           {% set possible_duplicate = candidates.get(row.source_row) %}
           {% set pre_open = row.transaction_date < card.opened_on.isoformat() %}
           <tr>
-            <td><input type="checkbox" name="rows" value="{{ row.source_row }}" aria-label="Import CSV row {{ row.source_row }}"{% if not possible_duplicate or row.occurrence > 1 and possible_duplicate.startswith('Identical row') %} checked{% endif %}></td>
-            <td>{{ row.transaction_date }}<small>{{ row.post_date }}</small></td>
+            <td><input type="checkbox" name="rows" value="{{ row.source_row }}" aria-label="Import CSV row {{ row.source_row }}"{% if not possible_duplicate or possible_duplicate.startswith('Enrich existing') or row.occurrence > 1 and possible_duplicate.startswith('Identical row') %} checked{% endif %}></td>
+            <td>{{ row.transaction_date }}<small>{{ row.post_date if row.post_date is not none else '—' }}</small></td>
             <th scope="row">{{ row.description }}<small>{{ row.issuer_category or '—' }}</small></th>
             <td>{{ row.kind|capitalize }}<small>{{ row.source_type }}</small></td>
             <td class="pf-number">{{ row.original_amount }}</td>

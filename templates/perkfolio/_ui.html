@@ -10,9 +10,9 @@
   <input type="radio" name="{{ name }}" value="{{ txn.id }}">
   <span>
     <strong>{{ txn.description|perkfolio_mask_ticket }}</strong>
-    <small>#{{ txn.id }} · {{ txn.transaction_date }} transacted · {{ txn.post_date }} posted</small>
+    <small>#{{ txn.id }} · {{ txn.transaction_date }} transacted · {{ txn.post_date if txn.post_date is not none else '—' }} posted</small>
     <small>${{ txn.original_amount|abs|perkfolio_number }} · {{ txn.calculation.total|perkfolio_number }} expected {{ unit }}</small>
-    <small>Evidence date difference {{ '%+d'|format(candidate.date_difference) }} days from transaction, {{ '%+d'|format(candidate.post_date_difference) }} from post · Amount difference ${{ candidate.amount_difference|perkfolio_number }}</small>
+    <small>Evidence date difference {{ '%+d'|format(candidate.date_difference) }} days from transaction{% if candidate.post_date_difference is not none %}, {{ '%+d'|format(candidate.post_date_difference) }} from post{% endif %} · Amount difference ${{ candidate.amount_difference|perkfolio_number }}</small>
     <small>Description similarity {{ candidate.similarity }}% · Score {{ candidate.score }}/100</small>
   </span>
 </label>

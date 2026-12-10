@@ -1,0 +1,40 @@
+{% extends "perkfolio/base.html" %}
+{% from "perkfolio/_ui.html" import csrf %}
+{% block pf_title %}Review Connect import{% endblock %}
+{% macro counts(c) %}
+<table class="pf-table"><thead><tr>{% for label in ['Financial', 'Rewards', 'New', 'Unchanged', 'Enriched', 'Updated', 'Conflicts', 'Rejected', 'Balances'] %}<th>{{ label }}</th>{% endfor %}</tr></thead>
+<tbody><tr>{% for key in ['financial', 'rewards', 'new', 'unchanged', 'enriched', 'updated', 'ambiguous', 'rejected', 'balance_snapshots'] %}<td>{{ c.get(key, 0) }}</td>{% endfor %}</tr></tbody></table>
+{% endmacro %}
+{% block panel %}
+<header class="pf-top"><div><h1>Review Connect import</h1><p>{{ household.name }}</p></div></header>
+{% if message %}<p class="pf-alert" role="alert">{{ message }}</p>{% endif %}
+{% if not plans %}
+<form method="post" class="pf-form pf-panel">{{ csrf(token) }}
+  <h2>Map captured cards</h2>
+  {% for source, card, attribution, candidates in resolved %}
+  <label>{{ source.identity.product_name or 'Unidentified card' }} · {{ source.identity.last_four or 'Ending unavailable' }}
+    {% if card %}{{ card.product.name }} · {{ card.owner.name }}{% else %}
+    <select name="card_{{ source.local_id }}" required><option value="">Choose a card</option>
+    {% for option in candidates %}<option value="{{ option.id }}">{{ option.product.name }} · {{ option.last_four }} · {{ option.owner.name }}</option>{% endfor %}</select>{% endif %}
+  </label>{% endfor %}
+  <button class="pf-button" name="action" value="map">Review mapped cards</button>
+</form>
+{% else %}
+<section class="pf-panel"><h2>Household totals</h2><div class="pf-scroll">{{ counts(totals) }}</div>
+<p>{{ plans|map(attribute='matches')|map('length')|sum }} proposed reward matches · {{ totals.get('ambiguous_matches', 0) }} matches requiring review · {{ plans|map(attribute='warnings')|map('length')|sum }} coverage warnings</p></section>
+{% for p in plans %}{% set card = resolved[loop.index0][1] %}
+<section class="pf-panel pf-detail-panel"><h2>{{ card.product.name }} · {{ card.last_four }}</h2>
+<p>{{ card.owner.name }} · {{ p.attribution|capitalize }} card mapping</p>
+<div class="pf-scroll">{{ counts(p.counts) }}</div>
+<p>{{ p.matches|length }} verified match proposals · {{ p.counts.get('ambiguous_matches', 0) }} matches requiring review</p>
+{% for warning in p.warnings %}<p class="pf-warning">{{ warning }}</p>{% endfor %}
+{% if p.details %}<details><summary>Changes and review items ({{ p.details|length }})</summary>
+<ul>{% for item in p.details %}<li>{{ item.dataset|capitalize }} · {{ item.date or '' }} {{ item.label }}{% if item.value is defined and item.value is not none %} · {{ item.value }} {{ item.unit }}{% endif %} · {{ item.status }}{% if item.reason %} · {{ item.reason }}{% endif %}</li>{% endfor %}</ul></details>{% endif %}
+</section>{% endfor %}
+{% if totals.get('ambiguous') or totals.get('rejected') %}<p>Confirmation skips conflicting and rejected rows. You can review conflicts on the card’s Match rewards page.</p>{% endif %}
+<form class="pf-form" method="post">{{ csrf(token) }}<input name="signature" type="hidden" value="{{ signature }}">
+{% if gaps %}<label><input type="checkbox" name="acknowledge" value="yes" required> I acknowledge the potential coverage gaps.</label>{% endif %}
+<button class="pf-button" name="action" value="confirm">Confirm import</button></form>
+{% endif %}
+<a class="pf-link" href="{{ url_for('perkfolio.imports_review', household=household.id) }}">Back to Imports &amp; review</a>
+{% endblock %}

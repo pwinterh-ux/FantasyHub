@@ -29,6 +29,7 @@ POTENTIAL_MAX_CANDIDATES = 3
 ZERO = Decimal("0.00")
 BUCKETS = {"total": "Total", "base": "Base earnings", "category": "Category bonuses", "other": "Other bonuses"}
 REVIEW_CAUSES = {
+    "import_conflict": "Conflicting Connect observation",
     "category_mismatch": "Category mismatch", "missing_transaction": "Missing transaction",
     "refund_reversal": "Refund or reversal", "spending_cap": "Spending cap",
     "statement_boundary": "Statement boundary", "bonus": "Bonus", "rounding": "Rounding",
@@ -93,6 +94,11 @@ class EvidenceImport:
 
 def _evidence_entries(existing, rows):
     by_key = {(row.fingerprint, row.occurrence): row for row in existing}
+    connect_rows = defaultdict(list)
+    for entry in existing:
+        if entry.source == "connect_json":
+            connect_rows[(entry.activity_date, canonical_merchant(entry.description), entry.kind,
+                          entry.amount, entry.points, entry.occurrence)].append(entry)
     counts = Counter()
     keys = []
     for row in rows:
@@ -110,6 +116,13 @@ def _evidence_entries(existing, rows):
         key, occurrence = identity
         preferred = posted.get(identity, row)
         existing_entry = by_key.get(identity)
+        if existing_entry is None and connect_rows:
+            lookup = tuple(row[k] for k in ("activity_date", "merchant", "kind", "amount", "points")) + (occurrence,)
+            compatible = [entry for entry in connect_rows[lookup] if entry.multiplier is None or row["multiplier"] is None]
+            if len(compatible) > 1:
+                raise InputError("Several Connect observations fit this reward. Review the existing evidence on the card.")
+            if compatible:
+                existing_entry = compatible[0]
         transition = (existing_entry is not None and not existing_entry.withdrawn_at
                       and existing_entry.posting_status != "posted" and preferred["posting_status"] == "posted")
         ambiguous = (row["kind"] not in REWARD_TRANSACTION_KINDS
@@ -188,7 +201,7 @@ def _match_details(evidence, transaction, method, actor_id=None, reason=None):
         transaction=transaction, evidence=evidence, method=method,
         confidence="manual" if actor_id is not None else "high" if method == "transaction_date" else "medium",
         date_difference=(evidence.activity_date - transaction.transaction_date).days,
-        post_date_difference=(evidence.activity_date - transaction.post_date).days,
+        post_date_difference=(evidence.activity_date - transaction.post_date).days if transaction.post_date else None,
         merchant_equal=canonical_merchant(evidence.description) == canonical_merchant(transaction.description),
         amount_difference=(evidence.amount - abs(transaction.original_amount)) if evidence.amount is not None else None,
         confirmed_by=actor_id, override_reason=reason,
@@ -264,7 +277,7 @@ class MatchCandidate:
     score: int
     similarity: int
     date_difference: int
-    post_date_difference: int
+    post_date_difference: int | None
     amount_difference: Decimal
     exact_method: str | None
 
@@ -327,8 +340,8 @@ def _rank_candidates(evidence, by_date):
 
         other_merchant = canonical_merchant(transaction.description)
         date_difference = (evidence.activity_date - transaction.transaction_date).days
-        post_difference = (evidence.activity_date - transaction.post_date).days
-        days = min(abs(date_difference), abs(post_difference))
+        post_difference = (evidence.activity_date - transaction.post_date).days if transaction.post_date else None
+        days = min(abs(date_difference), abs(post_difference)) if post_difference is not None else abs(date_difference)
         if merchant == other_merchant and amount_difference == 0 and days == 0:
             method = "transaction_date" if date_difference == 0 else "post_date"
             candidates.append(MatchCandidate(transaction, 100, 100, date_difference, post_difference,
@@ -354,7 +367,7 @@ def manual_candidates(evidence):
     return _rank_candidates(evidence, _candidate_index(_transactions(evidence.card_id)))[:POTENTIAL_MAX_CANDIDATES]
 
 
-def _plan_matches(observed, transactions, tolerance, defer_ids=()):
+def _plan_matches(observed, transactions, tolerance, defer_ids=(), *, compare_rewards=True):
     by_date = _candidate_index(transactions)
     pending = [evidence for evidence in observed
                if evidence.kind in REWARD_TRANSACTION_KINDS and evidence.withdrawn_at is None]
@@ -377,7 +390,7 @@ def _plan_matches(observed, transactions, tolerance, defer_ids=()):
         elif candidate := automatic.get(evidence):
             transaction = candidate.transaction
             decisions[evidence] = MatchDecision(transaction, candidate.exact_method,
-                                                _comparison_issue(evidence, transaction, tolerance))
+                                                _comparison_issue(evidence, transaction, tolerance) if compare_rewards else None)
         else:
             alternatives = tuple(candidate for candidate in ranked[evidence]
                                  if candidate.transaction.id not in reserved)[:POTENTIAL_MAX_CANDIDATES]
@@ -540,6 +553,7 @@ class StatementValidation:
     pending_evidence_ids: tuple[int, ...]
     unknown_status_ids: tuple[int, ...]
     coverage_gaps: tuple[tuple[date, date], ...]
+    unassigned_posting_ids: tuple[int, ...]
     transaction_import_dates: tuple[date, date] | None
     matched_variance: Decimal
     unaccounted_earnings: Decimal | None
@@ -597,12 +611,16 @@ def validate_statement(card, *, start=None, end=None, closing_on=None):
         else:
             unmatched_evidence.append(row.id)
             unmatched_observed += row.points
-    post_dates = [txn.post_date for txn in all_transactions]
+    unassigned = db.session.query(CardTransaction.id).filter(
+        CardTransaction.card_id == card.id, CardTransaction.post_date.is_(None),
+        CardTransaction.transaction_date.between(start, end)).order_by(CardTransaction.id)
+    post_dates = [txn.post_date for txn in all_transactions if txn.post_date]
     return StatementValidation(
         start, end, closing_on, sum((txn.calculation.total for txn in eligible.values()), ZERO),
         matched_expected, matched_observed, unmatched_observed, dict(account_activity), issuer,
         len(matched_ids), len(eligible) - len(matched_ids), tuple(unmatched_evidence), tuple(pending_ids),
         tuple(unknown_ids), coverage_gaps(account_for_card(card), start, end, "posted"),
+        tuple(identifier for (identifier,) in unassigned),
         (min(post_dates), max(post_dates)) if post_dates else None, matched_observed - matched_expected,
         issuer - matched_observed - unmatched_observed if issuer is not None else None,
     )

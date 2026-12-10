@@ -7,7 +7,8 @@ from decimal import Decimal
 from app import db
 from ..models import CardTransaction, ImportBatch, utcnow
 from ..validation import InputError, canonical_merchant, fingerprint
-from .reward_engine import calculate
+from . import connect_financial
+from .reward_engine import calculate, recalculate
 
 PREVIEW_LIFETIME = timedelta(hours=1)
 # Older releases return 410 for this state, so rollback cannot confirm a v2 preview.
@@ -23,7 +24,7 @@ def cycle_close(post_date, closing_day):
     return date(year, month, min(closing_day, monthrange(year, month)[1]))
 
 
-def duplicate_candidates(card_id, rows):
+def _csv_comparison(card_id, rows):
     existing = CardTransaction.query.filter(
         CardTransaction.card_id == card_id,
         CardTransaction.transaction_date.in_({date.fromisoformat(row["transaction_date"]) for row in rows}),
@@ -32,12 +33,12 @@ def duplicate_candidates(card_id, rows):
     dates_by_identity = defaultdict(set)
     for row in existing:
         merchant = canonical_merchant(row.description)
-        txn_date, post_date = row.transaction_date.isoformat(), row.post_date.isoformat()
+        txn_date, post_date = row.transaction_date.isoformat(), row.post_date.isoformat() if row.post_date else None
         amount = str(row.original_amount)
         key = row.fingerprint
         if merchant != row.merchant:
             # Compare using the current merchant fingerprint without changing the ledger.
-            other_type = row.source_type.strip().casefold() if row.kind == "other" else None
+            other_type = (row.source_type or "").strip().casefold() if row.kind == "other" else None
             key = fingerprint(txn_date, post_date, merchant, row.kind, amount, other_type)
         exact[key] += 1
         dates_by_identity[(txn_date, merchant, row.kind, amount)].add(post_date)
@@ -51,7 +52,21 @@ def duplicate_candidates(card_id, rows):
             candidates[row["source_row"]] = "Same date, merchant and amount with a different post date"
         elif row["occurrence"] > 1:
             candidates[row["source_row"]] = "Identical row in this export. Review the occurrence count."
-    return candidates
+    changes = {}
+    for index, (status, txn, fields, reason) in connect_financial.compare(rows, existing, csv=True).items():
+        number = rows[index]["source_row"]
+        if status == "enriched":
+            candidates[number] = f"Enrich existing Connect transaction #{txn.id} with CSV evidence"
+            changes[number] = (txn, fields)
+        elif status == "ambiguous":
+            candidates[number] = "Conflicting Connect evidence. " + reason
+        elif status == "unchanged":
+            candidates[number] = "Same normalized transaction exists"
+    return candidates, changes
+
+
+def duplicate_candidates(card_id, rows):
+    return _csv_comparison(card_id, rows)[0]
 
 
 def previous_import(card_id, file_hash):
@@ -89,7 +104,7 @@ def confirm_import(card, batch, selected, allow_pre_open, seen_candidates):
         return set()
 
     rows = batch.preview["rows"]
-    candidates = duplicate_candidates(card.id, rows)
+    candidates, changes = _csv_comparison(card.id, rows)
     if candidate_signature(candidates) != seen_candidates:
         raise InputError("Duplicate candidates changed. Review the updated preview before confirming.")
     if not selected or not selected.issubset({row["source_row"] for row in rows}):
@@ -98,6 +113,8 @@ def confirm_import(card, batch, selected, allow_pre_open, seen_candidates):
     if any(date.fromisoformat(row["transaction_date"]) < card.opened_on for row in imported) and not allow_pre_open:
         raise InputError("Some selected transactions predate the account. Confirm the date override to import them.")
 
+    if any(candidates.get(row["source_row"], "").startswith("Conflicting Connect") for row in imported):
+        raise InputError("Resolve conflicting Connect occurrences before importing these CSV rows.")
     occurrences = Counter(dict(db.session.query(CardTransaction.fingerprint, db.func.max(CardTransaction.occurrence))
                                .filter(CardTransaction.card_id == card.id,
                                        CardTransaction.fingerprint.in_({row["fingerprint"] for row in imported}))
@@ -107,8 +124,20 @@ def confirm_import(card, batch, selected, allow_pre_open, seen_candidates):
         txn_date = date.fromisoformat(row["transaction_date"])
         post_date = date.fromisoformat(row["post_date"])
         closing = cycle_close(post_date, card.closing_day)
-        changed_cycles.add(closing)
         occurrences[row["fingerprint"]] += 1
+        enrichment = changes.get(row["source_row"])
+        if enrichment:
+            txn, fields = enrichment
+            for field, value in fields.items():
+                setattr(txn, field, value)
+            txn.cycle_close = txn.cycle_close or closing
+            changed_cycles.add(txn.cycle_close)
+            txn.fingerprint, txn.occurrence = row["fingerprint"], occurrences[row["fingerprint"]]
+            if txn.match:
+                txn.match.post_date_difference = (txn.match.evidence.activity_date - post_date).days
+            recalculate(card, txn, batch.uploaded_by)
+            continue
+        changed_cycles.add(closing)
         txn = CardTransaction(
             card_id=card.id, batch_id=batch.id, source_row=row["source_row"], fingerprint=row["fingerprint"],
             occurrence=occurrences[row["fingerprint"]], transaction_date=txn_date, post_date=post_date,

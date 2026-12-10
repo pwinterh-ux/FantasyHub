@@ -1,0 +1,563 @@
+{
+  "schema_version": "1.1",
+  "extension_version": "0.1.11",
+  "capture_session_id": "00000000-0000-0000-0000-00000000001f",
+  "issuer": "chase",
+  "captured_at": "2026-12-08T17:00:00Z",
+  "cards": [
+    {
+      "card_id": "00000000-0000-0000-0000-000000000004",
+      "card_identity": {
+        "issuer": "chase",
+        "product_name": "Ink Business Preferred",
+        "last_four": "1234",
+        "reward_program": "ultimate_rewards",
+        "reward_unit": "points"
+      },
+      "financial_capture": {
+        "captured_at": "2026-12-08T17:00:00Z",
+        "capture_source": "live_dom",
+        "parser_version": "synthetic",
+        "page_type": "financial_transactions",
+        "record_count": 2,
+        "loaded_count": 2,
+        "available_count": 2,
+        "completeness": "complete_displayed_selection",
+        "oldest_date": "2026-11-20",
+        "newest_date": "2026-12-01",
+        "records": [
+          {
+            "transaction_date": "2026-11-20",
+            "post_date": null,
+            "description": "Synthetic Market",
+            "issuer_category": "Travel",
+            "displayed_amount": "10.00",
+            "original_amount": "-10.00",
+            "kind": "purchase",
+            "classification_source": "displayed_fields_inference",
+            "record_id": "00000000-0000-0000-0000-000000000001"
+          },
+          {
+            "transaction_date": "2026-12-01",
+            "post_date": null,
+            "description": "Synthetic Market",
+            "issuer_category": "Travel",
+            "displayed_amount": "10.00",
+            "original_amount": "-10.00",
+            "kind": "purchase",
+            "classification_source": "displayed_fields_inference",
+            "record_id": "00000000-0000-0000-0000-000000000002"
+          }
+        ]
+      },
+      "activity_capture": {
+        "captured_at": "2026-12-08T17:00:00Z",
+        "capture_source": "live_dom",
+        "parser_version": "synthetic",
+        "page_type": "transaction_list",
+        "record_count": 1,
+        "end_marker": true,
+        "activity_filter": "All activity",
+        "completeness": "complete_available_history",
+        "more_available": false,
+        "oldest_date": "2026-11-20",
+        "newest_date": "2026-11-20",
+        "records": [
+          {
+            "transaction_date": "2026-11-20",
+            "description": "Synthetic Market",
+            "amount": "10.00",
+            "total_rewards": "10",
+            "reward_unit": "points",
+            "earn_rate": "1.0",
+            "activity_type": "purchase",
+            "record_id": "00000000-0000-0000-0000-000000000003",
+            "activity_group": "Posted activity",
+            "activity_type_label": null,
+            "issuer_text": "",
+            "detail": null
+          }
+        ]
+      },
+      "previous_activity_captures": [],
+      "account_snapshot": {
+        "captured_at": "2026-12-08T17:00:00Z",
+        "capture_source": "live_dom",
+        "parser_version": "synthetic",
+        "page_type": "rewards_summary",
+        "balance_scope": "issuer_reported",
+        "available_rewards": "0",
+        "pending_rewards": "5"
+      },
+      "earnings_summary": {
+        "captured_at": "2026-12-08T17:00:00Z",
+        "capture_source": "live_dom",
+        "parser_version": "synthetic",
+        "page_type": "rewards_summary",
+        "period_label": "2026",
+        "period_start_date": "2026-01-01",
+        "total_rewards": "240",
+        "categories": []
+      },
+      "redemption_summary": null,
+      "unresolved_enrichments": []
+    },
+    {
+      "card_id": "00000000-0000-0000-0000-00000000000a",
+      "card_identity": {
+        "issuer": "chase",
+        "product_name": "Ink Business Unlimited",
+        "last_four": "2345",
+        "reward_program": "ultimate_rewards",
+        "reward_unit": "points"
+      },
+      "financial_capture": {
+        "captured_at": "2026-12-08T17:00:00Z",
+        "capture_source": "live_dom",
+        "parser_version": "synthetic",
+        "page_type": "financial_transactions",
+        "record_count": 2,
+        "loaded_count": 2,
+        "available_count": 42,
+        "completeness": "more_records_available",
+        "oldest_date": "2026-11-20",
+        "newest_date": "2026-12-01",
+        "records": [
+          {
+            "transaction_date": "2026-11-20",
+            "post_date": null,
+            "description": "Synthetic Market",
+            "issuer_category": "Travel",
+            "displayed_amount": "10.00",
+            "original_amount": "-10.00",
+            "kind": "purchase",
+            "classification_source": "displayed_fields_inference",
+            "record_id": "00000000-0000-0000-0000-000000000005"
+          },
+          {
+            "transaction_date": "2026-12-01",
+            "post_date": null,
+            "description": "Synthetic Market",
+            "issuer_category": "Travel",
+            "displayed_amount": "10.00",
+            "original_amount": "-10.00",
+            "kind": "purchase",
+            "classification_source": "displayed_fields_inference",
+            "record_id": "00000000-0000-0000-0000-000000000006"
+          }
+        ]
+      },
+      "activity_capture": {
+        "captured_at": "2026-12-08T17:00:00Z",
+        "capture_source": "live_dom",
+        "parser_version": "synthetic",
+        "page_type": "transaction_list",
+        "record_count": 3,
+        "end_marker": true,
+        "activity_filter": "All activity",
+        "completeness": "complete_available_history",
+        "more_available": false,
+        "oldest_date": "2026-11-20",
+        "newest_date": "2026-11-20",
+        "records": [
+          {
+            "transaction_date": "2026-11-20",
+            "description": "Synthetic Market",
+            "amount": "10.00",
+            "total_rewards": "10",
+            "reward_unit": "points",
+            "earn_rate": "1.0",
+            "activity_type": "purchase",
+            "record_id": "00000000-0000-0000-0000-000000000007",
+            "activity_group": "Posted activity",
+            "activity_type_label": null,
+            "issuer_text": "",
+            "detail": null
+          },
+          {
+            "transaction_date": "2026-11-20",
+            "description": "Combine points",
+            "amount": null,
+            "total_rewards": "120",
+            "reward_unit": "points",
+            "earn_rate": null,
+            "activity_type": "internal_transfer",
+            "record_id": "00000000-0000-0000-0000-000000000008",
+            "activity_group": "Posted activity",
+            "activity_type_label": null,
+            "issuer_text": "",
+            "detail": null
+          },
+          {
+            "transaction_date": "2026-11-20",
+            "description": "Transfer points to partners",
+            "amount": null,
+            "total_rewards": "-10",
+            "reward_unit": "points",
+            "earn_rate": null,
+            "activity_type": "partner_transfer",
+            "record_id": "00000000-0000-0000-0000-000000000009",
+            "activity_group": "Posted activity",
+            "activity_type_label": null,
+            "issuer_text": "",
+            "detail": null
+          }
+        ]
+      },
+      "previous_activity_captures": [],
+      "account_snapshot": {
+        "captured_at": "2026-12-08T17:00:00Z",
+        "capture_source": "live_dom",
+        "parser_version": "synthetic",
+        "page_type": "rewards_summary",
+        "balance_scope": "issuer_reported",
+        "available_rewards": "0",
+        "pending_rewards": "5"
+      },
+      "earnings_summary": {
+        "captured_at": "2026-12-08T17:00:00Z",
+        "capture_source": "live_dom",
+        "parser_version": "synthetic",
+        "page_type": "rewards_summary",
+        "period_label": "2026",
+        "period_start_date": "2026-01-01",
+        "total_rewards": "240",
+        "categories": []
+      },
+      "redemption_summary": null,
+      "unresolved_enrichments": []
+    },
+    {
+      "card_id": "00000000-0000-0000-0000-000000000010",
+      "card_identity": {
+        "issuer": "chase",
+        "product_name": "Sapphire Preferred",
+        "last_four": "3456",
+        "reward_program": "ultimate_rewards",
+        "reward_unit": "points"
+      },
+      "financial_capture": {
+        "captured_at": "2026-12-08T17:00:00Z",
+        "capture_source": "live_dom",
+        "parser_version": "synthetic",
+        "page_type": "financial_transactions",
+        "record_count": 2,
+        "loaded_count": 2,
+        "available_count": 2,
+        "completeness": "complete_displayed_selection",
+        "oldest_date": "2026-11-20",
+        "newest_date": "2026-12-01",
+        "records": [
+          {
+            "transaction_date": "2026-11-20",
+            "post_date": null,
+            "description": "Synthetic Market",
+            "issuer_category": "Travel",
+            "displayed_amount": "10.00",
+            "original_amount": "-10.00",
+            "kind": "purchase",
+            "classification_source": "displayed_fields_inference",
+            "record_id": "00000000-0000-0000-0000-00000000000b"
+          },
+          {
+            "transaction_date": "2026-12-01",
+            "post_date": null,
+            "description": "Synthetic Market",
+            "issuer_category": "Travel",
+            "displayed_amount": "10.00",
+            "original_amount": "-10.00",
+            "kind": "purchase",
+            "classification_source": "displayed_fields_inference",
+            "record_id": "00000000-0000-0000-0000-00000000000c"
+          }
+        ]
+      },
+      "activity_capture": {
+        "captured_at": "2026-12-08T17:00:00Z",
+        "capture_source": "live_dom",
+        "parser_version": "synthetic",
+        "page_type": "transaction_list",
+        "record_count": 3,
+        "end_marker": true,
+        "activity_filter": "All activity",
+        "completeness": "complete_available_history",
+        "more_available": false,
+        "oldest_date": "2026-11-20",
+        "newest_date": "2026-11-20",
+        "records": [
+          {
+            "transaction_date": "2026-11-20",
+            "description": "Synthetic Market",
+            "amount": "10.00",
+            "total_rewards": "10",
+            "reward_unit": "points",
+            "earn_rate": "1.0",
+            "activity_type": "purchase",
+            "record_id": "00000000-0000-0000-0000-00000000000d",
+            "activity_group": "Posted activity",
+            "activity_type_label": null,
+            "issuer_text": "",
+            "detail": null
+          },
+          {
+            "transaction_date": "2026-11-20",
+            "description": "Promotional bonus",
+            "amount": null,
+            "total_rewards": "5",
+            "reward_unit": "points",
+            "earn_rate": null,
+            "activity_type": "bonus",
+            "record_id": "00000000-0000-0000-0000-00000000000e",
+            "activity_group": "Posted activity",
+            "activity_type_label": null,
+            "issuer_text": "",
+            "detail": null
+          },
+          {
+            "transaction_date": "2026-11-20",
+            "description": "Rewards redemption",
+            "amount": null,
+            "total_rewards": "-3",
+            "reward_unit": "points",
+            "earn_rate": null,
+            "activity_type": "redemption",
+            "record_id": "00000000-0000-0000-0000-00000000000f",
+            "activity_group": "Posted activity",
+            "activity_type_label": null,
+            "issuer_text": "",
+            "detail": null
+          }
+        ]
+      },
+      "previous_activity_captures": [],
+      "account_snapshot": {
+        "captured_at": "2026-12-08T17:00:00Z",
+        "capture_source": "live_dom",
+        "parser_version": "synthetic",
+        "page_type": "rewards_summary",
+        "balance_scope": "issuer_reported",
+        "available_rewards": "0",
+        "pending_rewards": "5"
+      },
+      "earnings_summary": {
+        "captured_at": "2026-12-08T17:00:00Z",
+        "capture_source": "live_dom",
+        "parser_version": "synthetic",
+        "page_type": "rewards_summary",
+        "period_label": "2026",
+        "period_start_date": "2026-01-01",
+        "total_rewards": "240",
+        "categories": []
+      },
+      "redemption_summary": null,
+      "unresolved_enrichments": []
+    },
+    {
+      "card_id": "00000000-0000-0000-0000-00000000001e",
+      "card_identity": {
+        "issuer": "chase",
+        "product_name": "United Explorer",
+        "last_four": "4567",
+        "reward_program": "united_mileageplus",
+        "reward_unit": "miles"
+      },
+      "financial_capture": {
+        "captured_at": "2026-12-08T17:00:00Z",
+        "capture_source": "live_dom",
+        "parser_version": "synthetic",
+        "page_type": "financial_transactions",
+        "record_count": 12,
+        "loaded_count": 12,
+        "available_count": 12,
+        "completeness": "complete_displayed_selection",
+        "oldest_date": "2026-11-20",
+        "newest_date": "2026-11-20",
+        "records": [
+          {
+            "transaction_date": "2026-11-20",
+            "post_date": null,
+            "description": "United Airlines",
+            "issuer_category": "Travel",
+            "displayed_amount": "10.00",
+            "original_amount": "-10.00",
+            "kind": "purchase",
+            "classification_source": "displayed_fields_inference",
+            "record_id": "00000000-0000-0000-0000-000000000011"
+          },
+          {
+            "transaction_date": "2026-11-20",
+            "post_date": null,
+            "description": "United Airlines",
+            "issuer_category": "Travel",
+            "displayed_amount": "10.00",
+            "original_amount": "-10.00",
+            "kind": "purchase",
+            "classification_source": "displayed_fields_inference",
+            "record_id": "00000000-0000-0000-0000-000000000012"
+          },
+          {
+            "transaction_date": "2026-11-20",
+            "post_date": null,
+            "description": "United Airlines",
+            "issuer_category": "Travel",
+            "displayed_amount": "10.00",
+            "original_amount": "-10.00",
+            "kind": "purchase",
+            "classification_source": "displayed_fields_inference",
+            "record_id": "00000000-0000-0000-0000-000000000013"
+          },
+          {
+            "transaction_date": "2026-11-20",
+            "post_date": null,
+            "description": "United Airlines",
+            "issuer_category": "Travel",
+            "displayed_amount": "10.00",
+            "original_amount": "-10.00",
+            "kind": "purchase",
+            "classification_source": "displayed_fields_inference",
+            "record_id": "00000000-0000-0000-0000-000000000014"
+          },
+          {
+            "transaction_date": "2026-11-20",
+            "post_date": null,
+            "description": "United Airlines",
+            "issuer_category": "Travel",
+            "displayed_amount": "10.00",
+            "original_amount": "-10.00",
+            "kind": "purchase",
+            "classification_source": "displayed_fields_inference",
+            "record_id": "00000000-0000-0000-0000-000000000015"
+          },
+          {
+            "transaction_date": "2026-11-20",
+            "post_date": null,
+            "description": "United Airlines",
+            "issuer_category": "Travel",
+            "displayed_amount": "10.00",
+            "original_amount": "-10.00",
+            "kind": "purchase",
+            "classification_source": "displayed_fields_inference",
+            "record_id": "00000000-0000-0000-0000-000000000016"
+          },
+          {
+            "transaction_date": "2026-11-20",
+            "post_date": null,
+            "description": "United Airlines",
+            "issuer_category": "Travel",
+            "displayed_amount": "10.00",
+            "original_amount": "-10.00",
+            "kind": "purchase",
+            "classification_source": "displayed_fields_inference",
+            "record_id": "00000000-0000-0000-0000-000000000017"
+          },
+          {
+            "transaction_date": "2026-11-20",
+            "post_date": null,
+            "description": "United Airlines",
+            "issuer_category": "Travel",
+            "displayed_amount": "10.00",
+            "original_amount": "-10.00",
+            "kind": "purchase",
+            "classification_source": "displayed_fields_inference",
+            "record_id": "00000000-0000-0000-0000-000000000018"
+          },
+          {
+            "transaction_date": "2026-11-20",
+            "post_date": null,
+            "description": "United Airlines",
+            "issuer_category": "Travel",
+            "displayed_amount": "10.00",
+            "original_amount": "-10.00",
+            "kind": "purchase",
+            "classification_source": "displayed_fields_inference",
+            "record_id": "00000000-0000-0000-0000-000000000019"
+          },
+          {
+            "transaction_date": "2026-11-20",
+            "post_date": null,
+            "description": "United Airlines",
+            "issuer_category": "Travel",
+            "displayed_amount": "10.00",
+            "original_amount": "-10.00",
+            "kind": "purchase",
+            "classification_source": "displayed_fields_inference",
+            "record_id": "00000000-0000-0000-0000-00000000001a"
+          },
+          {
+            "transaction_date": "2026-11-20",
+            "post_date": null,
+            "description": "United Airlines",
+            "issuer_category": "Travel",
+            "displayed_amount": "10.00",
+            "original_amount": "-10.00",
+            "kind": "purchase",
+            "classification_source": "displayed_fields_inference",
+            "record_id": "00000000-0000-0000-0000-00000000001b"
+          },
+          {
+            "transaction_date": "2026-11-20",
+            "post_date": null,
+            "description": "United Airlines",
+            "issuer_category": "Travel",
+            "displayed_amount": "10.00",
+            "original_amount": "-10.00",
+            "kind": "purchase",
+            "classification_source": "displayed_fields_inference",
+            "record_id": "00000000-0000-0000-0000-00000000001c"
+          }
+        ]
+      },
+      "activity_capture": {
+        "captured_at": "2026-12-08T17:00:00Z",
+        "capture_source": "live_dom",
+        "parser_version": "synthetic",
+        "page_type": "transaction_list",
+        "record_count": 1,
+        "end_marker": true,
+        "activity_filter": "All activity",
+        "completeness": "complete_available_history",
+        "more_available": false,
+        "oldest_date": "2026-11-20",
+        "newest_date": "2026-11-20",
+        "records": [
+          {
+            "transaction_date": "2026-11-20",
+            "description": "United Airlines",
+            "amount": "10.00",
+            "total_rewards": "10",
+            "reward_unit": "miles",
+            "earn_rate": "1.0",
+            "activity_type": "purchase",
+            "record_id": "00000000-0000-0000-0000-00000000001d",
+            "activity_group": "Posted activity",
+            "activity_type_label": null,
+            "issuer_text": "",
+            "detail": null
+          }
+        ]
+      },
+      "previous_activity_captures": [],
+      "account_snapshot": {
+        "captured_at": "2026-12-08T17:00:00Z",
+        "capture_source": "live_dom",
+        "parser_version": "synthetic",
+        "page_type": "rewards_summary",
+        "balance_scope": "issuer_reported",
+        "available_rewards": "0",
+        "pending_rewards": "5"
+      },
+      "earnings_summary": {
+        "captured_at": "2026-12-08T17:00:00Z",
+        "capture_source": "live_dom",
+        "parser_version": "synthetic",
+        "page_type": "rewards_summary",
+        "period_label": "2026",
+        "period_start_date": "2026-01-01",
+        "total_rewards": "240",
+        "categories": []
+      },
+      "redemption_summary": null,
+      "unresolved_enrichments": []
+    }
+  ]
+}
