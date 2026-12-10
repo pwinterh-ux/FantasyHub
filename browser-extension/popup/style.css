@@ -269,3 +269,14 @@ footer {
 .live p {
   margin: 5px 0 9px;
 }
+
+.detected {background:#f6f8f4;border:1px solid #d7e4d7;padding:12px;border-radius:8px;margin:10px 0;}
+.detected h3{margin:3px 0;font-size:18px;}
+.readyrow{display:flex;justify-content:space-between;gap:8px;border-top:1px solid #e3e8e0;padding:7px 0;font-size:13px;}
+.readyrow strong{text-align:right;} .good{color:#205940;} .actions input{min-width:0;flex:1;padding:8px;border:1px solid #aab7ad;border-radius:5px;}
+
+.partial{color:#856221;}
+.inventoryrow{border-top:1px solid #e3e8e0;padding:9px 0;}
+.inventorycontrols{display:grid;grid-template-columns:1fr 68px auto;gap:6px;margin-top:5px;}
+.inventorycontrols input{min-width:0;padding:6px;border:1px solid #aab7ad;border-radius:5px;font:inherit;}
+.inventorycontrols .danger{grid-column:3;}

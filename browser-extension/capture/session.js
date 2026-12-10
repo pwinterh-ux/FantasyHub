@@ -4,8 +4,8 @@ const id = () => crypto.randomUUID();
 const now = () => new Date().toISOString();
 export function newSession() {
   return {
-    schema_version: "1.0",
-    extension_version: "0.1.1",
+    schema_version: "1.1",
+    extension_version: "0.1.11",
     issuer: "chase",
     capture_session_id: id(),
     captured_at: now(),
@@ -13,15 +13,16 @@ export function newSession() {
     cards: [],
   };
 }
+function productKey(s){return s.normalize('NFKC').toLowerCase().replace(/(?:®|™|℠)/g,'').replace(/unitedsm\s+explorer/,'united explorer').replace(/^chase\s+/,'').replace(/\s+(?:credit )?card$/,'').trim();}
 export function compatible(existing, observed) {
   return (
     !observed.ambiguous &&
     ["issuer", "last_four", "reward_program", "reward_unit", "product_name"].every(
-      (k) => !existing[k] || !observed[k] || existing[k].toLowerCase() === observed[k].toLowerCase(),
+      (k) => !existing[k] || !observed[k] || (k==='product_name'?productKey(existing[k])===productKey(observed[k]):existing[k].toLowerCase() === observed[k].toLowerCase()),
     )
   );
 }
-function createCard(identity) {
+export function createCard(identity) {
   const { ambiguous, ...card_identity } = identity;
   return {
     card_id: id(),
@@ -49,6 +50,12 @@ function groupByKey(records) {
 }
 function replaceActivity(card, dataset, meta) {
   const old = card.activity_capture;
+  // A preview or incomplete recapture must not replace a complete list.
+  if (old && (dataset.completeness === "preview_only" && old.completeness !== "preview_only" ||
+      old.completeness === "complete_available_history" && dataset.completeness !== "complete_available_history")) {
+    card.previous_activity_captures.push({...dataset, ...meta, records: dataset.records.map(r => ({...r, record_id:id(), detail:null}))});
+    return;
+  }
   const prior = groupByKey(old?.records ?? []);
   const next = groupByKey(dataset.records);
   const same =
@@ -145,13 +152,29 @@ export function capture(session, preview, targets) {
     touched.add(card.card_id);
     for (const key of Object.keys(card.card_identity)) card.card_identity[key] ??= input.identity[key];
     for (const [name, data] of Object.entries(input.datasets)) {
-      if (name === "activity_capture") replaceActivity(card, data, meta);
+      if (name === "financial_capture") {
+        const old=card.financial_capture;
+        if(old && old.completeness==='complete_displayed_selection' && data.completeness!=='complete_displayed_selection') throw Error('A partial financial capture cannot replace the complete capture. Load all records first.');
+        const same=old && JSON.stringify(old.records.map(({record_id,...r})=>r))===JSON.stringify(data.records);
+        card.financial_capture={...data,...meta,records:data.records.map((r,i)=>({...r,record_id:same?old.records[i].record_id:id()}))};
+      } else if (name === "activity_capture") replaceActivity(card, data, meta);
       else if (name === "detail") enrich(card, data, meta);
-      else card[name] = { ...data, ...meta };
+      else {
+        const old=card[name];
+        // Preserve known values when a subsequent read omits them; preserve
+        // the old summary in full if it has a total and the new one does not.
+        if(old && name!=='account_snapshot' && old.total_rewards!=null && data.total_rewards==null) continue;
+        if(old && name==='account_snapshot' && (data.available_rewards==null || data.pending_rewards==null)) {
+          // A partial new snapshot cannot make an older value look freshly observed.
+          if(old.available_rewards!=null && old.pending_rewards!=null)continue;
+        }
+        card[name] = { ...data, ...meta };
+      }
     }
     result.confirmed_card_id = card.card_id;
   }
-  result.extension_version = "0.1.1";
+  result.extension_version = "0.1.11";
+  result.schema_version = "1.1";
   result.captured_at = meta.captured_at;
   return result;
 }

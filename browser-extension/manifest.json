@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Perkfolio Connect",
-  "description": "Review and export Chase rewards supplied by you, locally.",
-  "version": "0.1.1",
+  "description": "Capture and export displayed Chase card activity and rewards, locally.",
+  "version": "0.1.11",
   "minimum_chrome_version": "106",
   "permissions": ["storage", "activeTab", "scripting"],
   "action": {

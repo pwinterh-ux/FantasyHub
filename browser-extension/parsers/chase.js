@@ -9,7 +9,7 @@ const full = /^(?:all transactions|transaction details)$/i;
 const cardEnding =
   /(?:ending (?:in |with )?|last four(?: digits)?[: ]+|[•*x]{2,}\s*|(?:\.{3}|…)\s*)(\d{4})\b/i;
 const knownCard =
-  /^(?:Chase )?(?:Ink Business Preferred|Sapphire Preferred|United(?:℠|®)? Explorer)(?:®|℠)?(?: Credit Card| Card)?$/i;
+  /^(?:Chase )?(?:Ink Business Preferred|Ink Business Unlimited|Ink Business Cash|Sapphire Preferred|Sapphire Reserve|Freedom Unlimited|Freedom Flex|United(?:℠|®)? Explorer)(?:®|℠)?(?: Credit Card| Card)?$/i;
 const rowSelector = 'li,[role="listitem"],tbody tr,[role="row"]';
 const titleSelector = 'h1,h2,h3,h4,[role="heading"]';
 const first = (data, fn) => data.map(fn).find((v) => v != null) ?? null;
@@ -151,6 +151,13 @@ function summary(root, name) {
     field(data, "reporting period") ??
     data.find((s) => /^(since|year to date|this year)\b/i.test(s)) ??
     null;
+  // No transaction rows or explanatory empty-state text belong to a summary.
+  for(const el of scope.querySelectorAll('li,[role="listitem"],tr,div,p')) {
+    const tokens=lines(el);
+    if(tokens.some(t=>date(t)) || tokens.some(t=>/^it looks like you haven.t redeemed|^learn how to use your/i.test(t))) {
+      if(!el.querySelector('h1,h2,h3,h4') && (el.matches('li,[role="listitem"],tr') || tokens.length<8))el.remove();
+    }
+  }
   const categories = entries(scope, /^(?:total\b|reporting period)/i);
   categories.push(
     ...nestedEntries(
@@ -164,7 +171,7 @@ function summary(root, name) {
     period_label: period,
     period_start_date: date(period?.replace(/^since /i, "")),
     total_rewards: total ? quantity(total) : first(header, quantity),
-    categories,
+    categories: name==='redemptions' && /haven.t redeemed any points recently/i.test(data.join(' ')) && (total ? quantity(total) : first(header,quantity))==='0' ? [] : categories,
   };
 }
 function row(original, grouping) {
@@ -279,22 +286,23 @@ function activity(root, data, preview, plain) {
     if (el.matches(rowSelector)) {
       const cells = lines(el);
       if (cells.length) records.push(row(cells, grouping));
-    } else if (el.childElementCount === 0 || el.matches(titleSelector)) {
-      const label = el.textContent.trim();
+    } else {
+      const label = lines(el).join(" ").trim();
       if (group.test(label)) grouping = label;
     }
   }
   if (plain) records.push(...textRecords(data));
   const displayed = field(data, "filter by", "activity filter");
+  const selectedFilter = root.querySelector('[data-perkfolio-selected-filter="true"]')?.textContent.trim();
   const filter =
-    displayed &&
+    selectedFilter || (displayed &&
     !group.test(displayed) &&
     !full.test(displayed) &&
     !/^(?:sort|see more transactions)$/i.test(displayed)
       ? displayed
       : has(data, /^all activity$/i)
         ? "All activity"
-        : null;
+        : null);
   const ended = has(data, end),
     loadMore = has(data, more);
   const filtered = filter && !/^all activity$/i.test(filter);
@@ -438,7 +446,7 @@ export function parse(input, source = "supplied") {
   const data = plain ? visible.flatMap(expandLine) : visible;
   const headings = [...(modal ?? root).querySelectorAll(titleSelector)].map((el) => lines(el).join(" "));
   const titles = headings.length ? headings : data;
-  const base = { page_type: "unsupported", source, parser_version: "0.1.1", inputs: [] };
+  const base = { page_type: "unsupported", source, parser_version: "0.1.11", inputs: [] };
   let datasets = {},
     card = identity(data);
   if (
@@ -491,6 +499,15 @@ export function parse(input, source = "supplied") {
       data.some((s) => rewards(s)))
   ) {
     base.page_type = "transaction_list";
+    // A masked identifier in a merchant row is not the active card. For
+    // structured lists use only page-level identity evidence; derive currency
+    // from the actual activity separately. Plain paste keeps its legacy path.
+    if (!plain && root.querySelector(rowSelector)) {
+      const context=root.cloneNode(true);context.querySelectorAll(rowSelector).forEach(el=>el.remove());
+      const header=identity(lines(context));
+      card={...header,reward_unit:card.reward_unit,reward_program:card.reward_program,
+        ambiguous:header.ambiguous || new Set(data.map(s=>rewards(s)?.unit).filter(Boolean)).size>1};
+    }
     datasets.activity_capture = activity(root, data, false, plain);
     if (!has(titles, full)) datasets.activity_capture.completeness = "completeness_unknown";
   } else if (has(data, balanceLabel)) {

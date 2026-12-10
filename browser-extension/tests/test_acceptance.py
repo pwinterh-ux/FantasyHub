@@ -8,8 +8,8 @@ from perkfolio.importers.chase_rewards import parse_rewards_text
 
 
 @pytest.mark.parametrize("name,count,spending,unit,earned,net", [
-    ("ink-activity", 8, "842.27", "points", "3551.35", "-1300.65"),
-    ("united-activity", 15, "838.92", "miles", "973.32", "973.32"),
+    ("ink-activity", 8, "1684.54", "points", "7102.70", "-2601.30"),
+    ("united-activity", 15, "1677.84", "miles", "1946.64", "1946.64"),
 ])
 def test_lists_and_actual_perkfolio_parser(api, name, count, spending, unit, earned, net):
     card, text = api("""async name => {
@@ -41,11 +41,11 @@ def test_summary_preview_and_balances(api):
     }""")
     ink, sapphire, united = card
     assert ink["account_snapshot"]["pending_rewards"] == "0"
-    assert united["account_snapshot"]["pending_rewards"] == "973"
+    assert united["account_snapshot"]["pending_rewards"] == "1946"
     assert united["card_identity"]["reward_program"] == "united_mileageplus"
     e = ink["earnings_summary"]
     assert e["period_label"] == "Since Jan 2026 statement cycle" and e["period_start_date"] is None
-    assert e["total_rewards"] == "116128" and len(e["categories"]) == 6
+    assert e["total_rewards"] == "232256" and len(e["categories"]) == 6
     assert [v["rewards"] for v in e["categories"]].count("0") == 2
     assert e["categories"][-1]["label"] == "Other bonus and rewards activity"
     assert ink["redemption_summary"]["total_rewards"] == "0"
@@ -79,7 +79,7 @@ def test_enrich(api, activity, detail, components):
     if detail == "partner-transfer":
         assert enriched["partner_program"] == "united_mileageplus" and enriched["order_reference"] == "SAMPLE-PARTNER"
     if detail == "united-detail":
-        assert enriched["transaction_type"] is None and enriched["total_rewards"] == "186.56"
+        assert enriched["transaction_type"] is None and enriched["total_rewards"] == "373.12"
 
 
 def test_partial_recapture_and_ambiguity(api):
@@ -87,7 +87,7 @@ def test_partial_recapture_and_ambiguity(api):
       const html = await read('united-activity');
       const partial = html.replace(/<li[^>]*><a[^>]*><div><span>UNITED • SAMPLE L[\\s\\S]*?<\\/li>/, '')
         .replace("You've reached the end of your transaction details","See more transactions");
-      const dup = html.replace('HERTZ CAR RENTAL','SHUTTERFLY, INC.').replace('Dec 6','Dec 7').replaceAll('551.56','186.56');
+      const dup = html.replace('SAMPLE CAR RENTAL','SAMPLE PHOTO SHOP').replace('Dec 6','Dec 7').replaceAll('1103.12','373.12');
       let s = save(newSession(), parse(partial)); const id=s.cards[0].card_id;
       const stages = [s.cards[0].activity_capture];
       for (const content of [html,html,partial]) {
@@ -101,9 +101,9 @@ def test_partial_recapture_and_ambiguity(api):
     }""")
     stages, card, filtered, unknown = result
     assert stages == [["more_records_available", 14], ["complete_available_history", 15],
-                      ["complete_available_history", 15], ["more_records_available", 14]]
+                      ["complete_available_history", 15], ["complete_available_history", 15]]
     assert filtered == "filtered_history" and unknown == "completeness_unknown"
-    assert card["previous_activity_captures"][0]["record_count"] == 15
+    assert [a["record_count"] for a in card["previous_activity_captures"]] == [14, 15]
     assert len(card["unresolved_enrichments"]) == 1
     assert not any(r["detail"] for r in card["activity_capture"]["records"])
 
@@ -139,7 +139,7 @@ def test_context_isolation_and_order(api):
     blocked, all_cards, one, compatible = result
     assert blocked and compatible and len(all_cards["cards"]) == 4
     assert len(one["cards"]) == 1
-    assert one["cards"][0]["account_snapshot"]["pending_rewards"] == "973"
+    assert one["cards"][0]["account_snapshot"]["pending_rewards"] == "1946"
     assert [c["activity_capture"]["record_count"] for c in all_cards["cards"]] == [15, 3, 8, 8]
 
 
@@ -152,16 +152,17 @@ def test_paste_and_missing_fields(api):
 
 def test_popup_reopen_download_and_clear(popup, tmp_path):
     page = popup
+    page.get_by_text("Developer / manual inputs", exact=True).click()
     page.select_option("#sample", "household-balances")
-    page.get_by_role("button", name="Capture account snapshots").click()
-    page.get_by_text("3 captured cards", exact=True).wait_for()
+    page.locator("#save").click()
+    page.wait_for_function("document.querySelector('#count').textContent === '3'")
     url = page.url
     fresh = page.context.new_page()
     page.close()
     try:
         fresh.goto(url)
         fresh.locator("#reviewTab").click()
-        fresh.get_by_text("3 captured cards", exact=True).wait_for()
+        fresh.wait_for_function("document.querySelector('#count').textContent === '3'")
         with fresh.expect_download() as result:
             fresh.locator("#downloadJson").click()
         file = tmp_path / "session.json"
@@ -202,7 +203,7 @@ def test_validation_mismatches_and_zero_earnings(api):
     validation, zero = api("""async () => {
       let s=save(newSession(),await sample('ink-activity'));
       const id=s.cards[0].card_id;
-      const detail=(await read('ink-detail')).replace('220 points','210 points').replace('<dt>Post date</dt><dd>Nov 24, 2026</dd>','');
+      const detail=(await read('ink-detail')).replace('440 points','420 points').replace('<dt>Post date</dt><dd>Nov 24, 2026</dd>','');
       s=save(s,parse(detail),[id]);
       const ink=s.cards[0];
       ink.activity_capture.records[1].earn_rate='2.9';
@@ -215,7 +216,7 @@ def test_validation_mismatches_and_zero_earnings(api):
     warnings = " ".join(validation["warnings"])
     assert "component sum differs" in warnings and "earn rate differs" in warnings
     assert "post date unavailable" in warnings
-    assert zero["account_snapshot"]["pending_rewards"] == "973"
+    assert zero["account_snapshot"]["pending_rewards"] == "1946"
     assert zero["earnings_summary"]["total_rewards"] == "0"
     assert not any("differs" in w for w in zero["validation"]["warnings"])
 
@@ -249,18 +250,19 @@ def test_supplied_content_remains_inert(api, popup):
 
 def test_unattributed_detail_requires_confirmation(popup):
     page = popup
+    page.get_by_text("Developer / manual inputs", exact=True).click()
     page.select_option("#sample", "ink-activity")
     page.locator("#save").click()
     page.locator("#captureTab").click()
     page.locator("#custom summary").click()
-    page.locator("#raw").fill("<div role='dialog'><h1>Transaction details</h1><p>Merchant</p><p>COMCAST / XFINITY</p><p>Transaction date</p><p>Nov 23, 2026</p><p>Total rewards</p><p>330 points</p></div>")
+    page.locator("#raw").fill("<div role='dialog'><h1>Transaction details</h1><p>Merchant</p><p>SAMPLE INTERNET PROVIDER</p><p>Transaction date</p><p>Nov 23, 2026</p><p>Total rewards</p><p>660 points</p></div>")
     page.locator("#preview").click()
     assert page.locator("#target0").input_value() == ""
     page.locator("#save").click()
     page.get_by_text("Choose a session card for every dataset.", exact=True).wait_for()
     page.select_option("#target0", index=1)
     page.locator("#save").click()
-    page.get_by_text("8 / 1", exact=True).wait_for()
+    page.wait_for_function("document.querySelector('#cardReview').textContent.includes('8 / 1')")
 
 
 def test_all_movement_types_and_public_source_allowlist(api):
@@ -284,7 +286,7 @@ def test_all_movement_types_and_public_source_allowlist(api):
 def test_narrower_capture_cannot_resolve_two_candidates(api):
     card = api("""async () => {
       const list=await read('united-activity');
-      const twice=list.replace('HERTZ CAR RENTAL','SHUTTERFLY, INC.').replace('Dec 6','Dec 7').replaceAll('551.56','186.56');
+      const twice=list.replace('SAMPLE CAR RENTAL','SAMPLE PHOTO SHOP').replace('Dec 6','Dec 7').replaceAll('1103.12','373.12');
       let s=save(newSession(),parse(twice));
       const id=s.cards[0].card_id, modal=await sample('united-detail');
       s=save(s,modal,[id]);
@@ -293,3 +295,63 @@ def test_narrower_capture_cannot_resolve_two_candidates(api):
     }""")
     assert card["validation"]["enriched_count"] == 0
     assert len(card["unresolved_enrichments"]) == 1
+
+
+def test_financial_partial_cannot_replace_complete_capture(api):
+    original, current, message = api("""async () => {
+      const session = save(newSession(), await sample('household-balances'));
+      const identity = session.cards[0].card_identity;
+      const record = { transaction_date: '2026-07-01', post_date: null, description: 'Sample Airline',
+        issuer_category: 'Travel', displayed_amount: '8.00', original_amount: '-8.00', kind: 'purchase',
+        classification_source: 'displayed_fields_inference' };
+      const captureWith = (records, completeness) => ({ source: 'live_dom', page_type: 'financial_transactions',
+        parser_version: '0.1.11', inputs: [{identity, datasets: {financial_capture: {records, completeness,
+          record_count: records.length, oldest_date: record.transaction_date, newest_date: record.transaction_date,
+          loaded_count: records.length, available_count: 12 }}}] });
+      const full = save(session, captureWith(Array(12).fill(record), 'complete_displayed_selection'),
+        [session.cards[0].card_id]);
+      let error = '';
+      try {
+        save(full, captureWith([record], 'more_records_available'), [session.cards[0].card_id]);
+      } catch (e) {
+        error = e.message;
+      }
+      const records = full.cards[0].financial_capture.records;
+      const repeated = save(full, captureWith(Array(12).fill(record), 'complete_displayed_selection'),
+        [session.cards[0].card_id]).cards[0].financial_capture.records;
+      return [records.map(r => r.record_id), repeated.map(r => r.record_id), error];
+    }""")
+    assert "partial financial capture cannot replace" in message
+    assert len(set(original)) == 12
+    assert original == current
+
+
+def test_matching_leaves_same_day_repeated_purchases_for_review(api):
+    proposed = api("""async () => {
+      const { proposeMatches } = await import('../capture/matching.js');
+      const makeFinancial = (record_id, description, transaction_date) => ({
+        record_id, description, transaction_date, original_amount: '-8.00', kind: 'purchase'
+      });
+      const makeReward = (record_id, description, transaction_date) => ({
+        record_id, description, transaction_date, amount: '8.00', activity_type: 'purchase'
+      });
+      const date = '2026-07-01';
+      return proposeMatches({
+        financial_capture: { records: [
+          makeFinancial('f1', 'XFINITY', '2026-07-02'),
+          makeFinancial('f2', 'UNITED AIRLINES', date),
+          makeFinancial('f3', 'UNITED AIRLINES', date),
+          makeFinancial('f4', 'SAMPLE STORE', null)
+        ] },
+        activity_capture: { records: [
+          makeReward('r1', 'COMCAST', '2026-07-02'),
+          makeReward('r2', 'UNITED AIRLINES', date),
+          makeReward('r3', 'UNITED AIRLINES', date),
+          makeReward('r4', 'SAMPLE STORE', null)
+        ] }
+      });
+    }""")
+    assert [row["reward_record_id"] for row in proposed["matched"]] == ["r1"]
+    assert [row["reward_record_id"] for row in proposed["potential"]] == ["r2", "r3"]
+    assert all(len(row["candidate_financial_record_ids"]) == 2 for row in proposed["potential"])
+    assert proposed["unmatched_reward_record_ids"] == ["r4"]

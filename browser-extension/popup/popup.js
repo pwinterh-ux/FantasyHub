@@ -1,12 +1,16 @@
+import {proposeMatches} from "../capture/matching.js";
 import { acquire, enabledSources, fixtures } from "../capture/adapters.js";
 import { activeRewards, unsupported } from "../capture/live.js";
 import { parse, identity } from "../parsers/chase.js";
-import { capture, compatible, newSession } from "../capture/session.js";
+import { capture, compatible, newSession, createCard } from "../capture/session.js";
+import { automaticTarget, combineCards, remember } from "../capture/registry.js";
 import { validate } from "../core/validate.js";
 import { diagnostic, report, rewardsText } from "../export/formats.js";
 
 const $ = (id) => document.getElementById(id);
 const names = {
+  financial_transactions: "Card transaction activity",
+  financial_capture: "Financial transactions",
   card_identity: "Card identity",
   rewards_home: "Rewards homepage",
   rewards_summary: "Rewards Activity summary",
@@ -40,10 +44,13 @@ const node = (tag, text, cls) => {
   if (cls) el.className = cls;
   return el;
 };
-let session,
+let registry = [],
+  session,
   preview,
   liveContext,
   liveDraft,
+  liveReady,
+  liveTargets = [],
   revision = 0;
 function message(text, error = false) {
   $("status").textContent = text;
@@ -71,15 +78,14 @@ async function change(fn) {
 function label(card) {
   const c = card.card_identity;
   return (
-    (c.product_name ?? "Unnamed card") +
+    (registry.find(r => r.card_id === card.card_id)?.nickname || c.product_name || "Chase card") +
     " · " +
     (c.last_four ? "••" + c.last_four : "ending unknown") +
-    " · " +
-    card.card_id.slice(0, 8)
+    (registry.filter(r => r.card_identity.last_four === c.last_four && r.card_identity.reward_program === c.reward_program).length > 1 ? " · " + card.card_id.slice(0,8) : "")
   );
 }
 function datasets(c) {
-  return ["account_snapshot", "earnings_summary", "redemption_summary", "activity_capture"]
+  return ["account_snapshot", "earnings_summary", "redemption_summary", "activity_capture", "financial_capture"]
     .filter((k) => c[k])
     .map((k) => names[k]);
 }
@@ -94,9 +100,9 @@ function cardChoice(input, i) {
   const select = node("select");
   select.id = "target" + i;
   select.add(new Option("Choose a card…", ""));
-  const candidates = session.cards.filter((c) => compatible(c.card_identity, id));
+  const candidates = (liveDraft ? combineCards(session, registry) : session.cards).filter((c) => compatible(c.card_identity, id) && (!input.datasets.financial_capture || c.card_identity.last_four || id.last_four));
   candidates.forEach((c) => select.add(new Option(label(c), c.card_id)));
-  select.add(new Option("Create a separate session card", "new"));
+  if(id.reward_program && (!input.datasets.financial_capture || id.last_four)) select.add(new Option("Create a separate session card", "new"));
   const unambiguous = !id.ambiguous && id.last_four && id.reward_program;
   if (unambiguous && !candidates.length) select.value = "new";
   else if (
@@ -116,7 +122,7 @@ function cardChoice(input, i) {
   box.append(title, select);
   const prior = node("p", null, "small muted");
   const setPrior = () => {
-    const c = session.cards.find((c) => c.card_id === select.value);
+    const c = combineCards(session, registry).find((c) => c.card_id === select.value);
     prior.textContent = c ? "Captured here · " + (datasets(c).join(", ") || "No datasets") : "";
   };
   select.addEventListener("change", setPrior);
@@ -135,6 +141,7 @@ function cardChoice(input, i) {
       node("p", "Conflicting card endings or currencies. Supply one card section at a time.", "error"),
     );
   const data = input.datasets.activity_capture;
+  if(input.datasets.financial_capture)box.append(node('p',input.datasets.financial_capture.record_count+' financial transactions','small'));
   if (data) box.append(node("p", data.record_count + " records · " + pretty(data.completeness), "small"));
   if (data && liveDraft) {
     const groups = Object.entries(
@@ -285,13 +292,62 @@ function renderPreview() {
     }[preview.page_type] ?? "Capture";
   if (liveDraft) $("save").textContent = "Confirm card and save capture";
 }
+async function readRegistry() {
+  return (await chrome.storage.local.get("cardRegistry")).cardRegistry ?? [];
+}
+async function saveRegistry(next) {
+  await chrome.storage.local.set({cardRegistry: next});
+  registry = next;
+}
+function withRegistryCards(current, choices, known) {
+  const next = structuredClone(current);
+  for (const choice of choices) {
+    if (choice === 'new' || next.cards.some(c => c.card_id === choice)) continue;
+    const r = known.find(c => c.card_id === choice);
+    if (!r) throw Error('The selected card no longer exists. Refresh detection.');
+    next.cards.push({...createCard(r.card_identity), card_id:r.card_id});
+  }
+  return next;
+}
+async function persistLive(current, fresh, choices, draft, known) {
+  const saved = capture(withRegistryCards(current, choices, known), fresh, choices);
+  saved.live_card_by_tab = {...current.live_card_by_tab, [draft.tabId]:choices.length === 1 ? saved.confirmed_card_id : null};
+  await saveRegistry(remember(known, saved));
+  return saved;
+}
+function completion(card){
+ const v=validate(card),a=card.activity_capture,b=card.account_snapshot,e=card.earnings_summary,r=card.redemption_summary,f=card.financial_capture;
+ return [
+  ['Financial transactions',f,f?.completeness==='complete_displayed_selection',f?f.available_count==null?`${f.record_count} records · End reached`:`${f.record_count} of ${f.available_count} records`:'Not captured'],
+  ['Rewards activity',a,a?.completeness==='complete_available_history'&&!v.errors.length&&a.records.every(x=>x.transaction_date&&x.activity_group),a?`${a.record_count} records · ${pretty(a.completeness)}`:'Not captured'],
+  ['Balances',b,b?.available_rewards!=null&&b?.pending_rewards!=null,b?`${b.available_rewards??'Unknown'} / ${b.pending_rewards??'Unknown'}`:'Not captured'],
+  ['Earnings',e,e?.total_rewards!=null&&!!e?.period_label&&e.categories.length>0&&!v.warnings.some(w=>w.startsWith('Earnings')),e?`${e.total_rewards??'Unknown'} · ${e.categories.length} categories`:'Not captured'],
+  ['Redemptions',r,r?.total_rewards!=null&&!v.warnings.some(w=>w.startsWith('Redemptions')),r?`${r.total_rewards??'Unknown'}`:'Not captured']
+ ];
+}
 function reviewCard(card) {
   const box = node("article", null, "card"),
     v = validate(card),
     a = card.activity_capture,
     bal = card.account_snapshot;
   box.append(node("h3", label(card)), node("p", pretty(card.card_identity.reward_program), "muted"));
-  for (const name of datasets(card)) box.append(node("span", name, "pill"));
+  const checklist=completion(card);
+  box.append(node('p',checklist.filter(x=>x[2]).length+' / '+checklist.length+' complete','small muted'));
+  for(const [title,dataset,ok,caption] of checklist) {
+    const row=node('div',null,'readyrow');row.append(node('span',(ok?'✓ ':dataset?'! ':'○ ')+title,ok?'good':dataset?'partial':''),node('strong',caption));box.append(row);
+  }
+  const known = registry.find(r => r.card_id === card.card_id);
+  const last = Object.values(known?.history??{}).map(x=>x.captured_at).filter(Boolean).sort().at(-1);
+  if(last) box.append(node('p','Last capture: '+new Date(last).toLocaleString(),'small muted'));
+  if(card.financial_capture && a){const m=proposeMatches(card);box.append(node('p',`Rewards matches: ${m.matched.length} proposed · ${m.potential.length} potential · ${m.unmatched_reward_record_ids.length} without candidates`,'small muted'));const f=m.financial_purchase_status;box.append(node('p',`Financial purchases: ${f.matched} matched · ${f.potential} potential · ${f.outside_reward_dates} outside reward dates · ${f.no_candidate_within_dates} without candidates in range${f.coverage_unknown?' · '+f.coverage_unknown+' coverage unknown':''}`,'small muted'));}
+  const detailsPanel=node('details');detailsPanel.append(node('summary','Details & capture history'));for(const [k,v] of Object.entries(known?.history??{}))detailsPanel.append(node('p',`${names[k]??k}: ${new Date(v.captured_at).toLocaleString()}`,'small muted'));
+  if (known) {
+    const nameInput=node('input');nameInput.type='text';nameInput.maxLength=80;nameInput.placeholder='Friendly card name';nameInput.value=known.nickname||card.card_identity.product_name||'';
+    nameInput.setAttribute('aria-label','Friendly card name for '+(card.card_identity.last_four??'card'));
+    const rename=node('button','Save name','secondary');
+    rename.onclick=async()=>{try{await navigator.locks.request('perkfolio-session',async()=>{const latest=await readRegistry();await saveRegistry(latest.map(r=>r.card_id===card.card_id?{...r,nickname:nameInput.value.trim().slice(0,80)}:r));});render();message('Card name saved locally.');}catch(e){message(e.message,true);}};
+    const naming=node('div',null,'actions');naming.append(nameInput,rename);detailsPanel.append(naming);
+  }
   const stats = node("dl", null, "stats"),
     metric = (k, value) => stats.append(node("dt", k), node("dd", value));
   metric("Activity / enriched", v.record_count + " / " + v.enriched_count);
@@ -305,14 +361,15 @@ function reviewCard(card) {
       " " +
       pretty(card.card_identity.reward_unit),
   );
-  metric("Purchase spending", "$" + v.purchase_amount_usd);
-  for (const [unit, totals] of Object.entries(v.totals))
+  if(card.financial_capture){const f=card.financial_capture;metric('Card transaction coverage',f.available_count==null?`${f.record_count} records · End reached (issuer count unavailable)`:`${f.record_count} of ${f.available_count} · selected view`);metric('Card transaction date range',[f.oldest_date,f.newest_date].filter(Boolean).join(' – ')||'Unavailable');metric('Card transaction types need review',String(f.records.filter(x=>x.kind.startsWith('unknown')).length));}
+  metric("Purchase spending", a ? "$" + v.purchase_amount_usd : "Not captured");
+  for (const [unit, totals] of Object.entries(a ? v.totals : {}))
     for (const [key, value] of Object.entries(totals)) metric(pretty(key), value + " " + unit);
   for (const counts of [v.by_activity_type, v.by_activity_group])
     for (const [k, n] of Object.entries(counts)) metric(pretty(k), String(n));
-  box.append(stats);
-  for (const w of v.warnings) box.append(node("p", w, "warn"));
-  for (const e of v.errors) box.append(node("p", e, "error"));
+  detailsPanel.append(stats);
+  for (const w of v.warnings) detailsPanel.append(node("p", w, "warn"));
+  for (const e of v.errors) detailsPanel.append(node("p", e, "error"));
   const detail = node("details");
   detail.append(node("summary", "Review captured fields"));
   detail.addEventListener("toggle", () => {
@@ -334,15 +391,38 @@ function reviewCard(card) {
       message(e.message, true);
     }
   };
-  box.append(detail, remove);
+  detailsPanel.append(detail, remove);box.append(detailsPanel);
   return box;
+}
+function renderInventory(){
+ const root=$('inventory');root.replaceChildren();
+ const apply=async(fn)=>{await navigator.locks.request('perkfolio-session',async()=>{const current=await readRegistry();await saveRegistry(fn(current));});render();};
+ for(const c of registry){
+  const box=node('div',null,'inventoryrow');const heading=node('strong',label(c));box.append(heading);
+  const nickname=node('input');nickname.type='text';nickname.value=c.nickname||c.card_identity.product_name||'';nickname.maxLength=80;nickname.setAttribute('aria-label','Card label');
+  const ending=node('input');ending.type='text';ending.inputMode='numeric';ending.maxLength=4;ending.placeholder='Last four';ending.value=c.card_identity.last_four??'';ending.disabled=!!c.card_identity.last_four;ending.setAttribute('aria-label','Last four digits');
+  const save=node('button','Save');save.onclick=async()=>{try{const value=ending.value.trim();if(value&&!/^\d{4}$/.test(value))throw Error('Enter exactly four digits.');await apply(current=>{if(value&&current.some(r=>r.card_id!==c.card_id&&r.card_identity.last_four===value&&r.card_identity.reward_program===c.card_identity.reward_program))throw Error('This ending is already linked. Verify the card before creating a duplicate mapping.');return current.map(r=>r.card_id===c.card_id?{...r,nickname:nickname.value.trim(),card_identity:{...r.card_identity,last_four:r.card_identity.last_four??(value||null)}}:r);});message('Inventory updated.');}catch(e){message(e.message,true);}};
+  const remove=node('button','Remove','danger');remove.onclick=async()=>{try{if(session.cards.some(x=>x.card_id===c.card_id))throw Error('Remove the current session capture first.');if(!confirm('Remove this local card mapping and its capture history?'))return;await apply(current=>current.filter(r=>r.card_id!==c.card_id));message('Inventory card removed.');}catch(e){message(e.message,true);}};
+  const controls=node('div',null,'inventorycontrols');controls.append(nickname,ending,save,remove);box.append(controls);root.append(box);
+ }
+ const add=node('button','Add card','secondary');add.onclick=async()=>{try{const name=prompt('Card name');if(!name?.trim())return;const last=prompt('Last four digits (leave blank to link later)','');if(last===null)return;if(last&&!/^\d{4}$/.test(last))throw Error('Enter four digits.');const miles=confirm('Is this a United MileagePlus card? Cancel for Ultimate Rewards.');const program=miles?'united_mileageplus':'ultimate_rewards';await apply(current=>[...current,{card_id:crypto.randomUUID(),card_identity:{issuer:'chase',product_name:null,last_four:last||null,reward_program:program,reward_unit:miles?'miles':'points'},nickname:name.trim().slice(0,80),perkfolio_card_id:null,history:{}}]);message('Inventory card added.');}catch(e){message(e.message,true);}};root.append(add);
 }
 function render() {
   $("count").textContent = session.cards.length;
-  $("sessionInfo").textContent = session.cards.length
-    ? session.cards.length + " captured card" + (session.cards.length === 1 ? "" : "s")
-    : "Capture a dataset to start reviewing your session.";
-  $("cardReview").replaceChildren(...session.cards.map(reviewCard));
+  const all=combineCards(session,registry).sort((a,b)=>{const rank=c=>!session.cards.some(x=>x.card_id===c.card_id)?2:completion(c).every(x=>x[2])?1:0;return rank(a)-rank(b);});
+  const complete=session.cards.filter(c=>completion(c).every(x=>x[2])).length;
+  const total=session.cards.reduce((n,c)=>n+(c.activity_capture?.record_count??0),0);
+  const financialTotal=session.cards.reduce((n,c)=>n+(c.financial_capture?.record_count??0),0);
+  $('sessionInfo').textContent=`${complete} of ${all.length} cards complete · ${financialTotal} transactions · ${total} reward records`;
+  $('cardReview').replaceChildren(...all.map(c=>{
+    const actual=session.cards.find(x=>x.card_id===c.card_id);
+    if(actual)return reviewCard(actual);
+    const box=node('article',null,'card');box.append(node('h3',label(c)),node('p',c.card_identity.last_four?'Not captured this session':'Card ending not yet linked','small muted'));
+
+    const history=c.history?.activity_capture;if(history)box.append(node('p',`Previous activity: ${new Date(history.captured_at).toLocaleString()} · ${history.record_count} records · ${pretty(history.completeness)}`,'small muted'));const previous=node('details');previous.append(node('summary','Previous capture history'));for(const [k,v] of Object.entries(c.history??{}))previous.append(node('p',`${names[k]??k}: ${new Date(v.captured_at).toLocaleString()}`,'small muted'));if(Object.keys(c.history??{}).length)box.append(previous);
+    return box;
+  }));
+  renderInventory();
   const old = $("scope").value;
   $("scope").replaceChildren(
     new Option("Entire session", ""),
@@ -396,48 +476,93 @@ $("sample").disabled = !enabledSources.fixture;
 $("raw").disabled = $("preview").disabled = !enabledSources.paste;
 $("file").disabled = !enabledSources.supplied_file;
 for (const [value, label] of Object.entries(fixtures)) $("sample").add(new Option(label, value));
-async function detectPage() {
-  resetPreview();
-  const ticket = revision;
-  liveContext = null;
-  $("livePreview").hidden = true;
-  $("opportunities").textContent = "";
-  $("livePage").textContent = "Checking the active tab…";
-  try {
-    const context = chrome.tabs && chrome.scripting ? await activeRewards("detect") : null;
-    if (ticket !== revision) return;
-    liveContext = context;
-    $("livePage").textContent = context ? names[context.page_type] : unsupported;
-    $("opportunities").textContent = context ? context.available.map((k) => names[k]).join(" · ") : "";
-    if (context) {
-      for (const hint of context.cardHints) {
-        const observed = identity(hint);
-        if (!observed.last_four) continue;
-        const matches = session.cards.filter(
-          (c) => c.card_identity.last_four === observed.last_four && compatible(c.card_identity, observed),
-        );
-        let text = (observed.product_name ?? "Card") + " · ••" + observed.last_four;
-        if (matches.length === 1) text += " · Captured: " + datasets(matches[0]).join(", ");
-        $("opportunities").append(node("p", text, "small"));
-      }
-      if (context.available.includes("activity_capture"))
-        $("opportunities").append(node("p", context.count + " displayed records", "small"));
-      if (!context.cardHints.length) {
-        const previous = session.cards.find((c) => c.card_id === session.live_card_by_tab?.[context.tabId]);
-        if (previous)
-          $("opportunities").append(
-            node("p", "Previously confirmed in this tab · " + label(previous), "small"),
-          );
-      }
-    }
-    $("livePreview").hidden = !context;
-  } catch {
-    if (ticket === revision)
-      $("livePage").textContent =
-        "The browser could not inspect this page. Reopen the toolbar popup on an approved rewards page.";
+// Toolbar invocation prepares an in-memory preview immediately. Only clicking
+// Capture persists financial data. Re-read the same document before saving.
+function parseLive(result) {
+  if(result.page_type==='financial_transactions'){
+    const {header,last_four,...data}=result.financial;
+    const observed=identity([header??'',last_four?'Card ending in '+last_four:''].filter(Boolean));
+    if(header)observed.product_name ??= identity([header]).product_name;
+    const pool=combineCards(session,registry);
+    const candidates=pool.filter(c=>last_four&&c.card_identity.issuer==='chase'&&c.card_identity.last_four===last_four&&compatible(c.card_identity,observed));
+    if(candidates.length===1){const x=candidates[0].card_identity;observed.reward_program=x.reward_program;observed.reward_unit=x.reward_unit;observed.product_name??=x.product_name;}
+    else if(!candidates.length && /^(?:Chase )?(?:Ink Business (?:Preferred|Unlimited|Cash)|Sapphire (?:Preferred|Reserve)|Freedom (?:Unlimited|Flex))$/i.test(header)){observed.reward_program='ultimate_rewards';observed.reward_unit='points';}
+    return {page_type:'financial_transactions',source:'live_dom',parser_version:'0.1.11',inputs:[{identity:observed,datasets:{financial_capture:data}}]};
   }
+  if(result.page_type==='rewards_home')return {page_type:'rewards_home',inputs:[],source:'live_dom'};
+  const p=parse(result.html,'live_dom');
+  if (p.inputs.length===1 && result.cardHints?.length) {
+    const hint=identity(result.cardHints.flat());
+    const id=p.inputs[0].identity;
+    if (!compatible(id, hint)) id.ambiguous = true;
+    else if (!id.ambiguous) {
+      id.last_four ??= hint.last_four;
+      id.product_name ??= hint.product_name;
+    }
+  }
+  return p;
 }
-action("refresh", "click", detectPage);
+function renderLiveReady(p) {
+  const area=$('opportunities'); area.replaceChildren();
+  const pool=combineCards(session,registry);
+  liveTargets = p.inputs.map(input => automaticTarget(pool, input.identity));
+  p.inputs.forEach((input,i)=>{
+    const id=input.identity, d=input.datasets, choice=liveTargets[i];
+    const known=pool.find(c=>c.card_id===choice);
+    const card=node('div',null,'detected');
+    card.append(node('p','Detected card','small muted'), node('h3',known ? label(known) : (id.product_name || 'Chase card')+' · '+(id.last_four?'••'+id.last_four:'ending not detected')),node('p',pretty(id.reward_program),'small muted'));
+    if (choice) card.append(node('p',choice==='new'?'New card · will be remembered':'Recognized · will save to this card','small good'));
+    else {
+      card.append(node('p',id.ambiguous?'Conflicting card identifiers. Do not capture until resolved.':d.financial_capture&&!id.last_four?'Transactions detected. Verify the account and choose its card, then click Capture once.':'Choose the card here, then click Capture once.','warn'));
+      const sel=node('select');sel.id='liveTarget'+i;sel.setAttribute('aria-label','Card for this capture');sel.add(new Option('Choose a card…',''));
+      pool.filter(c=>compatible(c.card_identity,id) && (c.card_identity.last_four || id.last_four)).forEach(c=>sel.add(new Option(label(c),c.card_id)));
+      if (id.last_four && id.reward_program && !id.ambiguous) sel.add(new Option('Register a separate card','new'));
+      card.append(sel);sel.onchange=()=>updateLiveButton();
+    }
+    const item=(name,value)=>{const r=node('div',null,'readyrow');r.append(node('span',name),node('strong',value));card.append(r);};
+    if(d.financial_capture){const f=d.financial_capture;item('Card transactions',f.available_count==null?`${f.record_count} records`:`${f.record_count} of ${f.available_count}`);item('Coverage',f.completeness==='complete_displayed_selection'?(f.available_count==null?'End of account activity · issuer count unavailable':'All available in selected view'):'Load more for complete selected view');if(f.oldest_date)item('Dates',f.oldest_date+' – '+f.newest_date);const unknown=f.records.filter(x=>x.kind.startsWith('unknown')).length;if(unknown)item('Types need review',String(unknown));}
+    if(d.activity_capture) {const x=d.activity_capture;item('Rewards activity',x.record_count+' records');item('History',pretty(x.completeness));if(x.oldest_date)item('Dates',x.oldest_date+' – '+x.newest_date);item('Filter',x.activity_filter??'Unknown');const counts={};for(const r of x.records)counts[r.activity_group??'Unknown']=(counts[r.activity_group??'Unknown']??0)+1;for(const [g,n] of Object.entries(counts))item(g,String(n));}
+    if(d.account_snapshot) {item('Available',d.account_snapshot.available_rewards??'Unknown');item('Pending',d.account_snapshot.pending_rewards??'Unknown');}
+    if(d.earnings_summary) item('Earnings',(d.earnings_summary.total_rewards??'Unknown')+' · '+d.earnings_summary.categories.length+' categories');
+    if(d.redemption_summary) item('Redemptions',d.redemption_summary.total_rewards??'Unknown');
+    if(d.detail) item('Transaction detail',d.detail.description??'Unknown');
+    area.append(card);
+  });
+  if(!p.inputs.length) area.append(node('p',p.page_type==='rewards_home'?'Open See rewards activity in Chase. The homepage is not needed for capture.':'No usable rewards datasets recognized.',p.page_type==='rewards_home'?'muted':'warn'));
+  updateLiveButton();
+}
+function liveChoices() {
+  return liveTargets.map((target, i) => target ?? $('liveTarget' + i)?.value ?? '');
+}
+function updateLiveButton() {
+  const p=liveReady;
+  $('liveCapture').hidden=!p?.inputs.length;
+  $('liveCapture').disabled=!p?.inputs.length||p.inputs.some(x=>x.identity.ambiguous)||liveChoices().some(x=>!x);
+  $('livePreview').hidden=!p?.inputs.length;
+}
+function showLiveDiagnostics(result) {
+  if(!result?.diagnostics)return;
+  const d=result.diagnostics, box=node('details');box.append(node('summary','Capture diagnostics'));
+  const pre=node('pre',JSON.stringify(d,null,2));pre.style.whiteSpace='pre-wrap';box.append(pre);
+  const copy=node('button','Copy sanitized diagnostics','secondary');copy.onclick=async()=>{try{await navigator.clipboard.writeText(JSON.stringify(d,null,2));message('Diagnostics copied.');}catch{message('Select the diagnostic text to copy it.',true);}};box.append(copy);$('opportunities').append(box);
+}
+async function detectPage() {
+  resetPreview();const ticket=revision;
+  liveContext=null;liveReady=null;
+  $('livePreview').hidden=true;$('liveCapture').hidden=true;$('opportunities').replaceChildren();
+  $('livePage').textContent='Reading displayed rewards…';
+  try {
+    const result=chrome.tabs&&chrome.scripting?await activeRewards('capture'):null;
+    if(ticket!==revision)return;
+    liveContext=result;
+    if(!result){$('livePage').textContent=unsupported;return;}
+    if(result.issue){$('livePage').textContent=result.issue;showLiveDiagnostics(result);return;}
+    liveReady=parseLive(result);
+    $('livePage').textContent=names[liveReady.page_type]??names[result.page_type];
+    renderLiveReady(liveReady);showLiveDiagnostics(result);
+  } catch(e) {if(ticket===revision){$('livePage').textContent='Could not read the rewards page. Reopen the extension or refresh detection.';message(e.message,true);}}
+}
+action('refresh','click',detectPage);
 action("livePreview", "click", async () => {
   resetPreview();
   $("sample").value = "";
@@ -446,7 +571,7 @@ action("livePreview", "click", async () => {
   const ticket = revision;
   const result = await activeRewards("capture", liveContext);
   if (ticket !== revision) return;
-  if (!result || result.page_type !== liveContext?.page_type)
+  if (!result || result.issue || result.page_type !== liveContext?.page_type)
     throw Error("The rewards view changed. Refresh page detection.");
   liveDraft = {
     tabId: result.tabId,
@@ -454,7 +579,33 @@ action("livePreview", "click", async () => {
     url: result.url,
     sessionId: session.capture_session_id,
   };
-  classify(result.html, "live_dom");
+  preview = parseLive(result); renderPreview();
+});
+action('liveCapture','click',async()=>{
+  const context=liveContext,p=liveReady,ticket=revision;
+  if(!context||!p)throw Error('Refresh page detection first.');
+  const choices=liveChoices(), displayedTargets=liveTargets;
+  if(choices.some(x=>!x)||p.inputs.some(x=>x.identity.ambiguous))throw Error('Identify the card before capture.');
+  $('liveCapture').disabled=true;
+  try {
+    await navigator.locks.request('perkfolio-session',async()=>{
+      const {session:current}=await chrome.storage.session.get('session');
+      if(!current||current.capture_session_id!==session.capture_session_id)throw Error('Session changed. Refresh detection.');
+      const known=await readRegistry();
+      const pool=combineCards(current,known);
+      const result=await activeRewards('capture',context);
+      const fresh=result&&!result.issue&&parseLive(result);
+      if(ticket!==revision||!fresh||JSON.stringify(fresh)!==JSON.stringify(p))throw Error('Displayed rewards changed. Refresh detection.');
+      for(const [i,input] of fresh.inputs.entries()) {
+        const auto=automaticTarget(pool,input.identity);
+        if (auto !== displayedTargets[i]) throw Error('Card mapping changed. Refresh detection.');
+        if(choices[i]!=='new'&&!pool.some(c=>c.card_id===choices[i]&&compatible(c.card_identity,input.identity)))throw Error('Card mapping changed. Refresh detection.');
+      }
+      const saved=await persistLive(current,fresh,choices,context,known);
+      await chrome.storage.session.set({session:saved});session=saved;
+    });
+    render();renderLiveReady(p);message('Captured and saved. Continue to the next rewards page.');$('opportunities').prepend(node('p','✓ Capture saved to session','small good'));
+  }finally{updateLiveButton();}
 });
 action("captureTab", "click", () => {
   tab(false);
@@ -503,17 +654,12 @@ action("save", "click", async () => {
       if (draft.sessionId !== current.capture_session_id)
         throw Error("Session changed. Preview the page again.");
       const result = await activeRewards("capture", draft);
-      const fresh = result && parse(result.html, "live_dom");
+      const fresh = result && !result.issue && parseLive(result);
       if (revision !== ticket || !fresh || JSON.stringify(fresh) !== JSON.stringify(p)) {
         resetPreview();
         throw Error("Displayed rewards changed. Refresh page detection and preview again.");
       }
-      const saved = capture(current, fresh, choices);
-      saved.live_card_by_tab = {
-        ...current.live_card_by_tab,
-        [draft.tabId]: choices.length === 1 ? saved.confirmed_card_id : null,
-      };
-      return saved;
+      return persistLive(current, fresh, choices, draft, await readRegistry());
     });
     tab(true);
     message("Capture saved.");
@@ -541,9 +687,11 @@ for (const key of ["clear", "new"])
     tab(key === "clear");
     message(key === "clear" ? "Session cleared." : "New session started.");
   });
+registry = await readRegistry();
 await change((s) => s);
 await detectPage();
 chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes.cardRegistry?.newValue) { registry=changes.cardRegistry.newValue;render(); }
   if (area === "session" && changes.session?.newValue) {
     session = changes.session.newValue;
     render();

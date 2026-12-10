@@ -1,8 +1,9 @@
+import {proposeMatches} from "../capture/matching.js";
 import { validate } from "../core/validate.js";
 export function report(session, cardId) {
   const { confirmed_card_id, live_card_by_tab, ...publicSession } = session;
   const cards = session.cards.filter((c) => !cardId || c.card_id === cardId);
-  return { ...publicSession, cards: cards.map((card) => ({ ...card, validation: validate(card) })) };
+  return { ...publicSession, cards: cards.map((card) => ({ ...card, ...(card.financial_capture ? { proposed_matches: proposeMatches(card) } : {}), validation: validate(card) })) };
 }
 // Allowlisted counts only. Never copy strings, IDs, row text, dates or values from a capture.
 export function diagnostic(session) {

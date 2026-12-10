@@ -10,7 +10,7 @@
   <body>
     <header>
       <img src="mark.svg" width="34" height="34" alt="" /><strong>perkfolio<span>.</span></strong
-      ><span class="product">Connect</span>
+      ><span class="product">Connect · 0.1.11</span>
     </header>
     <nav aria-label="Workspace">
       <button id="captureTab" aria-pressed="true">Capture</button
@@ -22,11 +22,13 @@
         <div class="panel live">
           <h2>Current page</h2>
           <p id="livePage" role="status">Checking the active tab…</p>
-          <p id="opportunities" class="muted"></p>
-          <button id="livePreview" class="primary" hidden>Preview all available data</button>
+          <div id="opportunities"></div>
+          <button id="liveCapture" class="primary" hidden>Capture</button>
+          <button id="livePreview" class="secondary" hidden>Review raw fields</button>
           <button id="refresh" class="secondary">Refresh page detection</button>
         </div>
-        <div class="panel">
+        <details class="panel">
+          <summary>Developer / manual inputs</summary>
           <label for="sample">Sample dataset</label
           ><select id="sample">
             <option value="">Choose a fixture…</option>
@@ -46,7 +48,7 @@
               Preview content
             </button>
           </details>
-        </div>
+        </details>
         <div id="classification" hidden>
           <h2 id="pageName"></h2>
           <div id="contexts"></div>
@@ -57,6 +59,7 @@
         <h1>Capture session</h1>
         <p id="sessionInfo" class="intro"></p>
         <div id="cardReview"></div>
+        <details class="panel" id="inventoryPanel"><summary>Manage card inventory</summary><p class="small muted">Card mappings stay on this browser. New cards can be linked by their displayed last four digits.</p><div id="inventory"></div></details>
         <section class="panel" id="exportPanel">
           <h2>Export</h2>
           <label for="scope">Include</label
