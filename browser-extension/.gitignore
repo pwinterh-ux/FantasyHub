@@ -1,0 +1,7 @@
+local-captures/
+downloads/
+*.capture.json
+*.diagnostic.json
+*.rewards.txt
+__pycache__/
+.pytest_cache/
