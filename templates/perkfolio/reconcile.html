@@ -5,7 +5,7 @@
 {{ page_header(card, 'Match rewards', 'reconcile') }}
 {% set unit = card.product.program.unit %}
 {% if adapter %}
-<section class="pf-section pf-form-card">
+<details class="pf-section pf-form-card" id="paste"{% if paste_error or request.args.get("advanced") %} open{% endif %}><summary>Advanced rewards text import</summary>
   <h2>Paste rewards activity from {{ card.product.issuer }}</h2>
   <p>Import card transactions first, then paste copied {{ adapter.rewards_label }}. Perkfolio matches reported {{ unit }} to this card’s purchases and refunds.</p>
   {% if paste_error %}<p class="pf-alert" role="alert">{{ paste_error }}</p>{% endif %}
@@ -16,10 +16,15 @@
     </label>
     <button class="pf-button">Preview matches</button>
   </form>
-</section>
+</details>
 {% endif %}
 <section class="pf-section" id="matches">
   <div class="pf-section-header"><div><h2>Reward matches</h2><p>{{ card.product.program.name }} · Variance is observed minus expected.</p></div></div>
+  {% for group in groups %}
+  <details class="pf-panel"><summary>{{ group|length }} {{ group[0].kind }} occurrences · {{ group[0].description|perkfolio_mask_ticket }} · {{ group[0].activity_date }}</summary>
+    <p>{{ group|selectattr('match')|list|length }} matched · {{ group[0].amount|perkfolio_number }} USD per occurrence · {{ group|sum(attribute='points')|perkfolio_number }} observed {{ unit }}</p>
+    <ul>{% for row in group %}<li><a href="{{ url_for('perkfolio.match', card_id=card.id, evidence_id=row.id) }}">{{ row.description|perkfolio_mask_ticket }} · {{ row.points|perkfolio_number }} {{ unit }}</a> · {{ row.posting_status }} · {{ match_labels[row.match.method] if row.match else 'Awaiting selection' }}</li>{% endfor %}</ul>
+  </details>{% endfor %}
   {% if evidence %}
   <div class="pf-scroll" tabindex="0" role="region" aria-label="Reward matches">
     <table class="pf-table">

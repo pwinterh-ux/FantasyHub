@@ -44,6 +44,9 @@ STATUS_LABELS = {
     "calculated_only": "Calculated only", "needs_review": "Needs review",
 }
 MATCH_LABELS = {
+    "carrier_ticket": "Unique carrier, date and amount",
+    "sequence_anchors": "Confirmed by neighboring purchases",
+    "equivalent_group": "Equivalent purchase group (individual assignment unspecified)",
     "transaction_date": "Exact transaction date match", "post_date": "Exact post date match",
     "date_tolerance": "Nearby date match", "manual": "Manually confirmed",
 }
@@ -117,8 +120,8 @@ def _evidence_entries(existing, rows):
         preferred = posted.get(identity, row)
         existing_entry = by_key.get(identity)
         if existing_entry is None and connect_rows:
-            lookup = tuple(row[k] for k in ("activity_date", "merchant", "kind", "amount", "points")) + (occurrence,)
-            compatible = [entry for entry in connect_rows[lookup] if entry.multiplier is None or row["multiplier"] is None]
+            lookup = (row["activity_date"], canonical_merchant(row["description"]), row["kind"], row["amount"], row["points"], occurrence)
+            compatible = [entry for entry in connect_rows[lookup] if entry.multiplier is None or row["multiplier"] is None or entry.multiplier == row["multiplier"]]
             if len(compatible) > 1:
                 raise InputError("Several Connect observations fit this reward. Review the existing evidence on the card.")
             if compatible:
@@ -363,6 +366,15 @@ def _rank_candidates(evidence, by_date):
     return sorted(candidates, key=lambda candidate: (-candidate.score, candidate.transaction.id))
 
 
+def repeated_reward_groups(observed):
+    groups = defaultdict(list)
+    for row in observed:
+        if (row.kind in REWARD_TRANSACTION_KINDS and not row.withdrawn_at
+                and (not row.match or row.match.method == "equivalent_group")):
+            groups[row.activity_date, canonical_merchant(row.description), row.kind, row.amount].append(row)
+    return [rows for rows in groups.values() if len(rows) > 1]
+
+
 def manual_candidates(evidence):
     return _rank_candidates(evidence, _candidate_index(_transactions(evidence.card_id)))[:POTENTIAL_MAX_CANDIDATES]
 
@@ -455,6 +467,10 @@ def reconcile_matches(card, tolerance, *, defer_ids=(), assign=True):
             if decision.transaction and decision.issue[0] != "missing_rule":
                 reviews[f"match:txn:{decision.transaction.id}"] = decision.issue
     _save_reviews(card.id, reviews, "match:")
+    matched_refs = {f"coverage:txn:{d.transaction.id}" for d in decisions.values() if d.transaction}
+    if matched_refs:
+        ReviewItem.query.filter(ReviewItem.card_id == card.id, ReviewItem.reference.in_(matched_refs),
+                                ReviewItem.resolved_at.is_(None)).update({"resolved_at": utcnow()}, synchronize_session=False)
     account_reviews = {}
     for row in observed:
         if row.withdrawn_at:

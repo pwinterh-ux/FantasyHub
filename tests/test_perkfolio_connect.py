@@ -228,7 +228,11 @@ def test_multicard_mixed_rewards_balances_and_isolation(app, importer):
     _, isolated = create_card(app, other, token, owner=2)
     path, sig = importer.prepare(data)
     assert importer.post(path, sig).status_code == 302
-    assert len(importer.receipt(path)["cards"]) == 4
+    receipt = importer.receipt(path)
+    assert len(receipt["cards"]) == 4
+    programs = {row["unit"]: row for row in receipt["program_balances"]}
+    assert programs["points"]["accounts"] == 2 and programs["miles"]["accounts"] == 1
+    assert all(Decimal(row["projected"]) == 0 for row in programs.values())
     with app.app_context():
         assert ObservedReward.query.count() == 8 and CardTransaction.query.count() == 18
         assert CardTransaction.query.filter_by(card_id=isolated).count() == 0
@@ -600,3 +604,245 @@ def test_conflicting_shared_balance_defers_only_disputed_scope(app, importer):
     with app.app_context():
         assert RewardBalance.query.one().scope == "pending"
         assert CardTransaction.query.count() == 4
+
+
+def paired_capture(financial_names, reward_names, amounts=None):
+    data = capture()
+    card = data["cards"][0]
+    fc, rc = card["financial_capture"], card["activity_capture"]
+    for ds, names in ((fc, financial_names), (rc, reward_names)):
+        rows = []
+        for i, name in enumerate(names):
+            amount = amounts[i] if amounts else "5.60"
+            row = dict(ds["records"][0], description=name, record_id=str(uuid4()))
+            if ds is fc:
+                row.update(displayed_amount=amount, original_amount="-" + amount)
+            else:
+                row.update(amount=amount, total_rewards="16.80", earn_rate="3")
+            rows.append(row)
+        reset_rows(ds, rows)
+    return data
+
+
+@pytest.mark.parametrize("financial,reward", [
+    ("Shutterfly", "SHUTTERFLY, INC."), ("ChatGPT", "OPENAI *CHATGPT SUBSCR"),
+    ("Chipotle Mexican Grill", "CHIPOTLE MEX GR ONLINE"),
+    ("Murmann Dental Health", "Murmann Dental Health Cent"),
+    ("Comcast", "COMCAST / XFINITY"), ("United Ticket XXXXX4321", "UNITED ••••4321"),
+])
+def test_cross_source_names_and_changed_capture_identity(importer, financial, reward):
+    data = paired_capture([financial], [reward])
+    assert importer.run(data)["matches"] == 1
+    for ds in ("financial_capture", "activity_capture"):
+        row = data["cards"][0][ds]["records"][0]
+        row.update(description=reward if ds == "financial_capture" else financial, record_id=str(uuid4()))
+    assert importer.run(data)["counts"]["unchanged"] == 2
+
+
+def test_sequence_requires_anchors_and_reciprocal_amount(importer):
+    data = paired_capture(["Independent Shop"], ["Different Vendor"])
+    assert importer.run(data)["matches"] == 0
+    data = paired_capture(["First Cafe", "Independent Shop", "Last Studio"],
+                          ["First Cafe", "Different Vendor", "Last Studio"], ["7.00", "5.60", "8.00"])
+    card = data["cards"][0]
+    fc, rc = card["financial_capture"], card["activity_capture"]
+    payment = dict(fc["records"][0], original_amount="100", displayed_amount="-100", kind="payment",
+                   description="Payment", record_id=str(uuid4()))
+    reset_rows(fc, [fc["records"][0], payment, *fc["records"][1:]])
+    bonus = dict(rc["records"][0], description="Promotion", activity_type="bonus", amount=None, earn_rate=None,
+                 record_id=str(uuid4()))
+    reset_rows(rc, [rc["records"][0], bonus, *rc["records"][1:]])
+    assert importer.run(data)["matches"] == 3
+    with importer.app.app_context():
+        assert RewardMatch.query.filter_by(method="sequence_anchors").count() == 1
+    rc["records"].reverse()
+    assert importer.run(data)["counts"]["unchanged"] == 8
+
+
+@pytest.mark.parametrize("variant,expected", [("equal",12), ("tickets",12), ("different_points",0),
+                                               ("different_components",0), ("mixed_status",0)])
+def test_airline_assignment_and_occurrence_identity(importer, variant, expected):
+    names = ["United Airlines"] * 12
+    rewards = names.copy()
+    if variant == "tickets":
+        names = [f"United Ticket XXXXX{i:04}" for i in range(12)]
+        rewards = [f"UNITED ••••{i:04}" for i in range(12)]
+    data = paired_capture(names, rewards)
+    rc = data["cards"][0]["activity_capture"]
+    row = rc["records"][0]
+    if variant == "different_points":
+        row["total_rewards"] = "11.20"
+    if variant == "different_components":
+        add_reference(row)
+        row["detail"].update(order_reference=None, components=[dict(label="Bonus", description=None, rewards="5.60")])
+    if variant == "mixed_status":
+        row["activity_group"] = "Current & Pending Activity"
+    rc["records"].reverse()
+    first = importer.run(data)
+    assert first["matches"] == expected
+    assert importer.run(data)["counts"]["unchanged"] == 24
+    with importer.app.app_context():
+        assert CardTransaction.query.count() == ObservedReward.query.count() == 12
+        assert RewardMatch.query.count() == expected
+
+
+def test_issue_59_mixed_occurrences_then_all_posted_preserve_links(importer):
+    data = paired_capture(["United Airlines"] * 2, ["United Airlines"] * 2)
+    rows = data["cards"][0]["activity_capture"]["records"]
+    rows[0]["activity_group"] = "Current & Pending Activity"
+    assert importer.run(data)["counts"]["new"] == 4
+    rows.reverse()
+    assert importer.run(data)["counts"]["unchanged"] == 4
+    with importer.app.app_context():
+        observed = ObservedReward.query.order_by(ObservedReward.occurrence).all()
+        assert {r.posting_status for r in observed} == {"pending", "posted"}
+        from perkfolio.services.reconciliation import manual_match
+        for reward, txn in zip(observed, CardTransaction.query.order_by(CardTransaction.id), strict=True):
+            manual_match(reward, txn, 1, "Synthetic receipt")
+        db.session.commit()
+        original = [(m.evidence_id, m.transaction_id) for m in RewardMatch.query.order_by(RewardMatch.id)]
+    for row in rows:
+        row["activity_group"] = "Posted activity"
+    assert importer.run(data)["counts"]["rewards_updated"] == 1
+    assert importer.run(data)["counts"]["unchanged"] == 4
+    with importer.app.app_context():
+        assert ObservedReward.query.filter_by(posting_status="posted").count() == 2
+        assert [(m.evidence_id, m.transaction_id) for m in RewardMatch.query.order_by(RewardMatch.id)] == original
+
+
+def test_missing_rewards_with_verified_and_uncertain_coverage(importer):
+    data = capture()
+    ds = data["cards"][0]["financial_capture"]
+    rows = ds["records"]
+    reset_rows(ds, [*rows, dict(rows[0], transaction_date="2026-01-01")])
+    card = importer.run(data)
+    assert card["purchase_statuses"] == dict(issuer_matched=1, outside_rewards=1, unexplained_purchase=1)
+    assert [item["date"] for item in card["review"] if item["dataset"] == "coverage"] == ["2026-12-01"]
+    activity = importer.client.get(f"/perkfolio/activity?household={importer.hh}").data
+    assert b"outside available rewards history" in activity and b"Unexplained in-window purchase" in activity
+
+
+def test_reset_authorization_scope_and_stale_previews(app, importer):
+    from models import User
+    from perkfolio.models import HouseholdUser, RewardActivityCoverage
+    data = capture()
+    importer.run(data)
+    path, sig = importer.prepare(data)
+    paste = preview_rewards(importer.client, importer.token, importer.card,
+                            "Posted activity\nOther Shop\nNov 20, 2026\n1x earn\n10 pts\n$10.00")
+    paste_token = reward_preview_token(paste)
+    foreign, token = login(app, 2)
+    other_hh, other_card = create_card(app, foreign, token, owner=2)
+    other = Importer(app, (foreign, token, other_hh, other_card))
+    other.run(data)
+    with app.app_context():
+        original = [(m.id, m.transaction_id, m.evidence_id) for m in RewardMatch.query.join(CardTransaction)
+                    .filter(CardTransaction.card_id == other_card)]
+        db.session.add(HouseholdUser(household_id=importer.hh, user_id=3))
+        db.session.commit()
+    from test_perkfolio_accounting import api, rule_operation, rule_proposal
+    from perkfolio.models import CardEarningRule, RewardCalculationAudit, RewardComponent
+    rule_id = rule_proposal(app, importer.card, "category", "travel", start="2026-01-01", end="2026-12-31")
+    rule_path = api(importer.card, f"proposals/{rule_id}")
+    rule_operation(importer.client, importer.token, rule_path, "approve")
+    rule_operation(importer.client, importer.token, rule_path, "apply")
+    with app.app_context():
+        stable_rule = CardEarningRule.query.one().id
+        account_id = db.session.get(HouseholdCard, importer.card).reward_account_id
+        db.session.add(RewardActivityCoverage(account_id=account_id, starts_on=date(2026,1,1),
+                       ends_on=date(2026,12,1), scope="available"))
+        db.session.commit()
+        assert RewardCalculationAudit.query.count() > 0
+    settings = f"/perkfolio/households/{importer.hh}"
+    shared, shared_token = login(app, 3)
+    post = dict(action="reset_activity", confirmation="RESET")
+    assert shared.post(settings, data=dict(post, csrf_token=shared_token)).status_code == 403
+    assert foreign.post(settings, data=dict(post, csrf_token=token)).status_code == 404
+    assert importer.client.post(settings, data=post).status_code == 403
+    assert importer.client.post(settings, data=dict(post, confirmation="", csrf_token=importer.token)).status_code == 400
+    assert importer.client.post(settings, data=dict(post, csrf_token=importer.token)).status_code == 302
+    assert importer.post(path, sig).status_code == 400
+    assert confirm_rewards(importer.client, importer.token, importer.card, paste_token).status_code == 400
+    with app.app_context():
+        assert db.session.get(HouseholdCard, importer.card).last_four == "1234"
+        assert HouseholdUser.query.filter_by(household_id=importer.hh).count() == 2
+        assert User.query.count() == 3
+        assert [(m.id,m.transaction_id,m.evidence_id) for m in RewardMatch.query] == original
+        assert ImportBatch.query.filter_by(card_id=importer.card).count() == 0
+        assert not RewardActivityCoverage.query.count()
+        assert not RewardCalculationAudit.query.count()
+        assert CardEarningRule.query.one().id == stable_rule
+        assert all(component.calculation_id in {r.id for r in RewardCalculation.query} for component in RewardComponent.query)
+    assert importer.run(data)["counts"]["new"] == 3
+    assert importer.run(data)["counts"]["unchanged"] == 3
+
+
+def test_reset_failure_rolls_back(app, importer):
+    from perkfolio.services.household_reset import reset, generation
+    importer.run(capture())
+    def interrupt(conn, cursor, stmt, *args):
+        if stmt.startswith("DELETE FROM perkfolio_import_batches"):
+            raise RuntimeError("synthetic failure")
+    with app.app_context():
+        engine = db.engine
+        event.listen(engine, "before_cursor_execute", interrupt)
+        try:
+            with pytest.raises(RuntimeError), db.session.begin():
+                reset(importer.hh, 1)
+        finally:
+            event.remove(engine, "before_cursor_execute", interrupt)
+        assert generation(importer.hh) == 0
+        assert (CardTransaction.query.count(), ObservedReward.query.count(), RewardMatch.query.count()) == (2,1,1)
+
+
+def test_reset_serializes_with_confirmation(app, importer):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from perkfolio.services.household_reset import reset
+    path, sig = importer.prepare(capture())
+    barrier = Barrier(2)
+    def confirm():
+        with app.app_context():
+            barrier.wait(timeout=5)
+            try:
+                connect_import.confirm(importer.hh, 1, int(path.rsplit("/", 1)[-1]), sig)
+            except InputError as error:
+                assert "unavailable" in str(error)
+    def clear():
+        with app.app_context(), db.session.begin():
+            barrier.wait(timeout=5)
+            reset(importer.hh, 1)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        tasks = [pool.submit(f) for f in (confirm, clear)]
+        for task in tasks:
+            task.result(timeout=15)
+    with app.app_context():
+        assert not any(model.query.count() for model in (CardTransaction, ObservedReward, ImportBatch, RewardMatch))
+
+
+def test_reordered_and_extra_unrelated_purchases_remain_unmatched(importer):
+    data = paired_capture(["Anchor One", "Store A", "Store B", "Anchor Two"],
+                          ["Anchor One", "Unrelated A", "Unrelated B", "Anchor Two"],
+                          ["1.00","2.00","2.00","3.00"])
+    rc = data["cards"][0]["activity_capture"]
+    rows = rc["records"]
+    reset_rows(rc, [rows[0],rows[2],rows[1],rows[3]])
+    assert importer.run(data)["matches"] == 2
+
+
+def test_ambiguous_display_changes_defer_both_datasets(importer):
+    data = paired_capture(["Synthetic Village Markets"], ["Synthetic Village Markets"])
+    importer.run(data)
+    for name in ("financial_capture","activity_capture"):
+        data["cards"][0][name]["records"][0]["description"] = "Synthetic Village"
+    counts = importer.run(data)["counts"]
+    assert counts["financial_ambiguous"] == counts["rewards_ambiguous"] == 1
+    with importer.app.app_context():
+        assert CardTransaction.query.count() == ObservedReward.query.count() == RewardMatch.query.count() == 1
+
+
+def test_sequence_does_not_bridge_different_posting_groups(importer):
+    data = paired_capture(["First", "Local Store", "Last"], ["First", "Issuer Vendor", "Last"],
+                          ["1.00", "2.00", "3.00"])
+    data["cards"][0]["activity_capture"]["records"][0]["activity_group"] = "Current & Pending Activity"
+    assert importer.run(data)["matches"] == 2

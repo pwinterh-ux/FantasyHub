@@ -37,3 +37,11 @@ Track these fields separately for each card's financial activity and rewards act
 Exporting JSON never advances the confirmed import checkpoint. A future direct import response can return confirmed checkpoints for the affected card and dataset. Manual upload should eventually return the same confirmation to the extension through a lightweight handoff. The server owns authoritative coverage assessment. Local checkpoints guide what a user captures next.
 
 Version 0.1.11 stores card mappings and capture history locally. Manual confirmation now produces the server receipt. The directory endpoint, direct API submission and extension checkpoint handoff remain future work.
+
+## Household sessions and resets in the next release
+
+**Start Connect session** will return the authenticated household's card directory, activity generation and confirmed financial/rewards checkpoints. The extension will persist them in `chrome.storage.local`, keyed by household, stable card ID and dataset. At session start or manual refresh, a changed generation invalidates every cached checkpoint for that household and restores the full initial capture checklist. Card mappings can survive the reset. Capture and export times remain informational. Only a successful confirmation receipt for the current generation advances the confirmed checkpoint.
+
+The owner will sign in to the issuer normally, navigate to each financial and rewards screen, capture each displayed page once, and review the per-card completion checklist. **Send to Perkfolio** will use the existing preview service and open its household review URL. One confirmation will commit the reconciled ledger and return that receipt. The design needs no issuer credentials, private issuer API or automated navigation.
+
+The current release serializes Connect confirmation and reset on the household before taking card locks. CSV and rewards paste confirmations already serialize on each card. The additive household activity control stores reset authority and a generation independent of deletable batches. The generation participates in Connect signatures, signed CSV preview payloads and rewards paste confirmations, including previews whose ledger would otherwise still appear empty.

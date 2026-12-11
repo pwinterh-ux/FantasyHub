@@ -7,7 +7,7 @@
 </header>
 {{ household_switch(households, household, 'perkfolio.imports_review') }}
 {% if cards %}
-<section class="pf-panel pf-detail-panel">
+<section class="pf-panel pf-detail-panel" id="connect">
   <h2>Perkfolio Connect JSON</h2>
   <form class="pf-form" method="post" enctype="multipart/form-data" action="{{ url_for('perkfolio.upload_connect', household_id=household.id) }}">
     {{ csrf(token) }}
@@ -31,7 +31,7 @@
         {% else %}<p>No rewards activity imported</p>{% endif %}
       </div>
       <div class="pf-actions">
-        {% if importers[card.id] %}<a class="pf-button pf-secondary" href="{{ url_for('perkfolio.import_activity', card_id=card.id) }}">Import CSV</a>{% endif %}
+        <details><summary>Advanced imports</summary>{% if importers[card.id] %}<a class="pf-button pf-secondary" href="{{ url_for('perkfolio.import_activity', card_id=card.id) }}">Import CSV</a>{% endif %} <a class="pf-link" href="{{ url_for('perkfolio.reconcile', card_id=card.id, advanced=1, _anchor='paste') }}">Paste rewards text</a></details>
         <a class="pf-link" href="{{ url_for('perkfolio.reconcile', card_id=card.id, _anchor='matches' if unmatched.get(card.id) else none) }}">{{ 'Review ' ~ unmatched[card.id] ~ ' unmatched' if unmatched.get(card.id) else 'Match rewards' }}</a>
         <a class="pf-link" href="{{ url_for('perkfolio.card_rules', card_id=card.id) }}">Card rules</a>
       </div>

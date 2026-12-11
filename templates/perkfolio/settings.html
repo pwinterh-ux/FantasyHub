@@ -36,4 +36,14 @@
     <button class="pf-button">Create household</button>
   </form>
 </details>
+{% if may_reset %}<details class="pf-section pf-form-card">
+  <summary>Reset household activity</summary>
+  <h2>Reset activity for {{ household.name }}</h2>
+  <p>This permanently clears {{ activity_counts[0] }} financial transactions and {{ activity_counts[1] }} issuer reward observations, along with calculations, matches, balances, import receipts, previews, checkpoints, coverage, statement cycles and activity reviews.</p>
+  <p>Your household, people, cards, card settings, rewards accounts, shared account links and configured earning rules are retained.</p>
+  <form method="post" class="pf-form">{{ csrf(token) }}
+    <label>Type RESET to confirm<input name="confirmation" pattern="RESET" autocomplete="off" required></label>
+    <button name="action" value="reset_activity" class="pf-button">Reset household activity</button>
+  </form>
+</details>{% endif %}
 {% endblock %}

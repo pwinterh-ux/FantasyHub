@@ -25,6 +25,8 @@ from .models import (
     ImportBatch, ObservedReward, ProductVersion, ReconciliationCycle, RewardAccount, RewardMatch,
     utcnow,
 )
+from .models import HouseholdActivityControl
+from .services import household_reset
 from .navigation import navigation
 from .services import activity, discrepancies, imports, overview as portfolio, reconciliation, reward_accounts, rule_review
 from .services.reward_engine import CATEGORIES, COMMON_RATES, recalculate
@@ -357,6 +359,7 @@ def add_household():
     db.session.add(household)
     db.session.flush()
     db.session.add_all([
+        HouseholdActivityControl(household_id=household.id, administrator_id=g.perkfolio_actor),
         HouseholdUser(household_id=household.id, user_id=g.perkfolio_actor),
         HouseholdMember(household_id=household.id, name=member_name),
     ])
@@ -368,17 +371,34 @@ def settings(household_id):
     household = _household(household_id)
     if request.method == "POST":
         action = request.form.get("action")
+        if action == "reset_activity":
+            if request.form.get("confirmation") != "RESET":
+                raise InputError("Type RESET to clear household activity.")
+            actor_id = g.perkfolio_actor
+            db.session.rollback()
+            try:
+                with db.session.begin():
+                    household_reset.reset(household_id, actor_id)
+            except PermissionError:
+                abort(403)
+            flash("Household activity cleared.", "success")
+            return redirect(url_for("perkfolio.settings", household_id=household_id))
         if action == "member":
             db.session.add(HouseholdMember(household_id=household.id, name=_text("name", "Member name", 100)))
         elif action == "user":
             user = User.query.filter_by(username=_text("username", "RosterDash username", 80)).first()
             if user is None:
                 raise InputError("No RosterDash account has that username.")
+            if (db.session.get(HouseholdActivityControl, household.id) is None
+                    and HouseholdUser.query.filter_by(household_id=household.id).count() == 1):
+                db.session.add(HouseholdActivityControl(household_id=household.id, administrator_id=g.perkfolio_actor))
             db.session.add(HouseholdUser(household_id=household.id, user_id=user.id))
         else:
             abort(400)
         return _save("Household access updated.", url_for("perkfolio.settings", household_id=household.id))
     return render_template("perkfolio/settings.html", household=household,
+                           may_reset=household_reset.may_reset(household.id, current_user),
+                           activity_counts=household_reset.activity_counts(household.id),
                            members=HouseholdMember.query.filter_by(household_id=household.id).order_by(
                                HouseholdMember.name).all(),
                            memberships=HouseholdUser.query.filter_by(household_id=household.id).options(
@@ -694,6 +714,7 @@ def _reward_destination(card):
 
 def _show_rewards_preview(card, adapter, fields, proposed, *, representations, error=None, status=200):
     payload = {"fields": fields, "candidates": _reward_candidate_signature(proposed),
+               "generation": household_reset.generation(card.household_id),
                "destination": _reward_destination(card), "representations": representations}
     return render_template(
         "perkfolio/rewards_preview.html", card=card, adapter=adapter,
@@ -721,6 +742,8 @@ def _load_rewards_preview(card, message):
         validate_reward_unit(card.product.program, unit)
         status = values.pop() if len(values) == 7 else "unknown"
         rows.append(validate_reward_evidence(*values, require_amount=True, unit=unit, posting_status=status))
+    if payload.get("generation", 0) != household_reset.generation(card.household_id):
+        raise InputError("Activity was reset. Preview the issuer activity again.")
     if "destination" in payload and payload["destination"] != _reward_destination(card):
         raise InputError("The card or rewards account changed. Preview the issuer activity again.")
     representations = payload.get("representations", len(rows))
@@ -845,7 +868,8 @@ def _show_reconcile(card, paste_error=None):
     selected = next((cycle for cycle in cycles if cycle.closing_on.isoformat() == closing), None)
     prefill = {bucket.kind: bucket.observed for bucket in selected.buckets} if selected else {}
     return render_template("perkfolio/reconcile.html", card=card, evidence=evidence, adapter=adapters_for(card.product),
-                           reviews=reconciliation.active_reviews(card.id), cycles=cycles, selected=selected, prefill=prefill,
+                           reviews=reconciliation.active_reviews(card.id), groups=reconciliation.repeated_reward_groups(evidence),
+                           cycles=cycles, selected=selected, prefill=prefill,
                            statement_buckets=reconciliation.BUCKETS, evidence_kinds=EVIDENCE_KINDS,
                            statement_causes=reconciliation.REVIEW_CAUSES,
                            default_tolerance=_tolerance(), paste_error=paste_error, max_evidence_text=MAX_EVIDENCE_TEXT)
@@ -872,14 +896,30 @@ def match(card_id, evidence_id):
         elif action == "match" and transaction_evidence and not evidence.withdrawn_at:
             txn_id = request.form.get("transaction_id", type=int) or request.form.get("candidate", type=int)
             transaction = CardTransaction.query.filter_by(card_id=card.id, id=txn_id).first_or_404()
-            reconciliation.manual_match(evidence, transaction, g.perkfolio_actor, _text("reason", "Reason", 255))
+            if evidence.match:
+                raise InputError("Clear the existing match before selecting another transaction.")
+            reconciliation.manual_match(evidence, transaction, g.perkfolio_actor,
+                                        _text("reason", "Reason", 255, required=False) or "Selected during rewards review.")
         else:
             abort(400)
         reconciliation.reconcile_matches(card, _tolerance())
         return _save("Reward evidence updated.", url_for("perkfolio.reconcile", card_id=card.id))
 
     nearby = reconciliation.manual_candidates(evidence) if transaction_evidence and not evidence.withdrawn_at else []
-    return render_template("perkfolio/match.html", card=card, evidence=evidence, nearby=nearby, transaction_evidence=transaction_evidence)
+    query = request.args.get("q", "").strip()[:255]
+    results = []
+    if transaction_evidence and not evidence.withdrawn_at and not evidence.match and (query or not nearby):
+        candidates = CardTransaction.query.filter_by(card_id=card.id, kind=evidence.kind).options(
+            joinedload(CardTransaction.calculation), joinedload(CardTransaction.match))
+        if query:
+            candidates = candidates.filter(db.or_(CardTransaction.description.contains(query, autoescape=True),
+                db.cast(CardTransaction.transaction_date, db.String).contains(query, autoescape=True)))
+        else:
+            candidates = candidates.filter(CardTransaction.transaction_date == evidence.activity_date)
+        results = candidates.filter(~CardTransaction.id.in_([c.transaction.id for c in nearby])).order_by(
+            CardTransaction.transaction_date.desc(), CardTransaction.id).limit(50).all()
+    return render_template("perkfolio/match.html", card=card, evidence=evidence, nearby=nearby,
+                           transaction_evidence=transaction_evidence, results=results, query=query)
 
 
 @perkfolio_bp.post("/cards/<int:card_id>/transactions/<int:transaction_id>/recalculate")

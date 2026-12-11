@@ -71,4 +71,35 @@ def assess(dataset, history, added, account):
         return [[a.isoformat(), b.isoformat()] for a, b in ranges]
     gaps = strings(uncovered(gaps, verified))
     status = "potential_gap" if gaps else "verified_interval" if verified else "partial" if entries else "unobserved"
-    return dict(status=status, gaps=gaps, verified=strings(union(verified)))
+    observed = union([interval(e["oldest_date"], e["newest_date"]) for e in entries if e["oldest_date"]])
+    return dict(status=status, gaps=gaps, observed=strings(observed), verified=strings(union(verified)),
+                captured_through=max((e["captured_at"][:10] for e in entries), default=None))
+
+
+def overlap(financial, rewards):
+    return [[max(a, c), min(b, d)] for a, b in financial.get("observed", [])
+            for c, d in rewards.get("observed", []) if max(a, c) <= min(b, d)]
+
+
+LABELS = {"issuer_matched": "Issuer rewards matched", "issuer_pending": "Issuer rewards pending",
+          "outside_rewards": "Calculated only · outside available rewards history",
+          "awaiting_rewards": "Awaiting issuer rewards", "unexplained_purchase": "Unexplained in-window purchase",
+          "ambiguous_identity": "Ambiguous transaction identity", "potential_gap": "Potential coverage gap"}
+
+
+def purchase_status(transaction, coverage):
+    if transaction.match:
+        return "issuer_pending" if transaction.match.evidence.posting_status == "pending" else "issuer_matched"
+    day = str(transaction.post_date or transaction.transaction_date)
+    def contains(intervals):
+        return any(start <= day <= end for start, end in intervals)
+    if contains(coverage.get("gaps", [])):
+        return "potential_gap"
+    if contains(coverage.get("verified", [])):
+        end = coverage.get("captured_through")
+        if end and (date.fromisoformat(end) - date.fromisoformat(day)).days > 3:
+            return "unexplained_purchase"
+    windows = coverage.get("observed", [])
+    if windows and day < windows[0][0] and not contains(coverage.get("verified", [])):
+        return "outside_rewards"
+    return "awaiting_rewards"

@@ -8,13 +8,15 @@ import re
 import unicodedata
 
 
+from flask import current_app
+
 from app import db
 from ..importers.connect import parse_capture, timestamp, utc_stamp
 from ..models import (CardTransaction, HouseholdCard, HouseholdUser, ImportBatch, ObservedReward, ReviewItem,
                       RewardBalance, RewardEvidenceDecision, utcnow)
-from ..validation import InputError, fingerprint
-from . import connect_financial, reconciliation, reward_accounts
-from .connect_coverage import assess, coverage_entry
+from ..validation import InputError, fingerprint, redact_airline_ticket
+from . import connect_matching, household_reset, connect_financial, reconciliation, reward_accounts
+from .connect_coverage import LABELS, assess, coverage_entry, overlap, purchase_status
 from .connect_rewards import RewardIndex
 from .imports import PREVIEW_LIFETIME, cycle_close
 from .reward_engine import CalculationRules, calculate, recalculate
@@ -101,8 +103,7 @@ def load_batch(household_id, actor_id, batch_id, lock=False):
         HouseholdCard.household_id == household_id, HouseholdUser.user_id == actor_id)
     if lock:
         # All writers start a fresh transaction. Lock the preview and membership before consistent reads.
-        if db.engine.dialect.name == "sqlite":
-            db.session.execute(db.text("BEGIN IMMEDIATE"))
+        household_reset.lock_household(household_id)
         query = query.with_for_update()
     batch = query.first()
     if not batch:
@@ -116,9 +117,12 @@ def load_batch(household_id, actor_id, batch_id, lock=False):
 
 
 def record_op(plan, dataset, status, target, fields, reason, observation, index, unit):
+    plan["counts"][dataset + "_" + status] += 1
     plan["counts"][dataset] += 1
     plan["counts"][status] += 1
-    if status != "unchanged":
+    if status == "unchanged":
+        plan["unchanged"].append(dict(dataset=dataset, label=observation.get("description"), date=observation.get("transaction_date")))
+    else:
         plan["details"].append(dict(dataset=dataset, status=status, label=observation.get("description") or f"Row {index + 1}",
                                     date=observation.get("transaction_date"),
                                     value=observation.get("original_amount" if dataset == "financial" else "total_rewards"),
@@ -131,21 +135,24 @@ def plan_card(source, card, attribution):
     account = reward_accounts.account_for_card(card)
     history = [p["card_evidence"] for (p,) in db.session.query(ImportBatch.preview).filter_by(
         card_id=card.id, mapping_version=VERSION, state="confirmed").order_by(ImportBatch.id) if p and "card_evidence" in p]
-    refs, financial_refs = {}, {}
+    refs, financial_refs, components = {}, {}, {}
     for h in history:
         refs.update(h.get("references", {}))
+        components.update({int(k): v for k, v in h.get("components", {}).items()})
         financial_refs.update(h.get("financial_references", {}))
     previous_stamps = {name: max((utc_stamp(e["captured_at"]) for h in history for e in h["observations"]
                                   if e["dataset"] == name), default="") for name in ("financial", "rewards")}
     plan = dict(card_id=card.id, account_id=account.id, owner_id=card.owner_id, product_id=card.product_id,
                 last_four=card.last_four, closing_day=card.closing_day, opened_on=str(card.opened_on),
-                attribution=attribution, counts=Counter(), financial_references={}, details=[], ops=[], observations=[], matches=[],
-                snapshot_evidence=source["snapshot"], snapshots=[], proposals=source["proposals"], summaries={}, warnings=[], accepted_datasets=[])
+                attribution=attribution, counts=Counter(), financial_references={}, details=[], unchanged=[], ops=[], observations=[], matches=[],
+                snapshot_evidence=source["snapshot"], snapshots=[], balance_conflicts=[], proposals=source["proposals"], summaries={}, warnings=[], accepted_datasets=[])
     has_rewards = any(s["dataset"] == "rewards" for s in source["sets"])
-    existing_rewards = reconciliation._observed_rewards(card.id) if has_rewards else []
-    rewards = RewardIndex(existing_rewards, card.id, refs)
+    existing_rewards = reconciliation._observed_rewards(card.id)
+    rewards = RewardIndex(existing_rewards, card.id, refs, components)
     matched = {r.id for r in existing_rewards if r.match}
     observed_ids = set()
+    financial_order, reward_orders = [], []
+    local_financial, local_rewards = {}, {}
     for ds in sorted(source["sets"], key=lambda d: utc_stamp(d["captured_at"])):
         name = ds["dataset"]
         stamp = utc_stamp(ds["captured_at"])
@@ -165,12 +172,17 @@ def plan_card(source, card, attribution):
                 ref = row.get("issuer_reference")
                 if ref and ref not in financial_refs and status in {"new", "unchanged", "enriched"}:
                     plan["financial_references"][ref] = txn.id if txn else -(i + 1)
+                if status in {"new", "enriched", "unchanged", "updated"} and row["kind"] in {"purchase", "refund"}:
+                    financial_order.append(txn.id if txn else -(i + 1))
+                    if row.get("local_id"):
+                        local_financial[row["local_id"]] = financial_order[-1]
                 fields = row if status == "new" else changes
                 record_op(plan, name, status, txn.id if txn else -(i + 1), fields, reason, row, i, "USD")
         else:
             counts = Counter()
             new_entries = []
-            for i, row in enumerate(rows):
+            reward_order = {}
+            for i, row in rewards.capture_order(rows, account.program.unit):
                 try:
                     if "error" in row:
                         raise InputError(row["error"])
@@ -182,7 +194,11 @@ def plan_card(source, card, attribution):
                     status, reward, fields, reason = "rejected", None, {}, str(error)
                 if reward and status in {"new", "unchanged", "updated"} and not reward.withdrawn_at and reward.kind in {"purchase", "refund"}:
                     observed_ids.add(reward.id)
+                    reward_order[i] = reward.id
+                    if row.get("local_id"):
+                        local_rewards[row["local_id"]] = reward.id
                 record_op(plan, name, status, reward.id if reward else None, fields, reason, row, i, account.program.unit)
+            reward_orders.append([reward_order[i] for i in sorted(reward_order)])
             repeated = {key for (key, _), count in counts.items() if count > 1}
             for fields in new_entries:
                 if fields["fingerprint"] in repeated and fields["kind"] not in {"purchase", "refund"}:
@@ -191,10 +207,21 @@ def plan_card(source, card, attribution):
         plan["observations"].append(coverage_entry(ds, before == after))
         if (not rows or after - before < len(rows)) and name not in plan["accepted_datasets"]:
             plan["accepted_datasets"].append(name)
+    plan["components"] = {k: v for k, v in rewards.components.items() if components.get(k) != v}
     plan["references"] = {k: v for k, v in rewards.references.items() if refs.get(k) != v}
-    if plan["ops"] or observed_ids - matched:
-        plan_matches(card, plan, rewards, matched, has_rewards, observed_ids)
     plan["coverage"] = {n: assess(n, history, plan["observations"], account) for n in ("financial", "rewards")}
+    plan["overlap"] = overlap(plan["coverage"]["financial"], plan["coverage"]["rewards"])
+    plan["purchase_statuses"] = Counter()
+    if plan["ops"] or observed_ids or financial_order or has_rewards:
+        plan_matches(card, plan, rewards, matched, observed_ids, financial_order, reward_orders,
+                     set(financial_refs.values()) | set(plan["financial_references"].values()))
+    if isinstance(source["proposals"], list):
+        assignments = {r.id: r.match.transaction_id for r in existing_rewards if r.match}
+        assignments.update({r: t for r, t, method in plan["matches"] if method != "equivalent_group"})
+        plan["counts"]["validated_proposals"] = sum(
+            local_financial.get(p["financial_record_id"]) is not None and
+            assignments.get(local_rewards.get(p["reward_record_id"])) == local_financial[p["financial_record_id"]]
+            for p in source["proposals"])
     for name, assessment in plan["coverage"].items():
         for start, end in assessment["gaps"]:
             plan["warnings"].append(f"Potential {name} coverage gap from {start} through {end}.")
@@ -206,6 +233,8 @@ def plan_card(source, card, attribution):
         if source[key]:
             plan["summaries"][key] = source[key]
             plan["accepted_datasets"].append(key)
+    plan["net_spending"] = str(sum((-Decimal(op["fields"]["original_amount"]) for op in plan["ops"]
+        if op["dataset"] == "financial" and op["status"] == "new" and op["fields"]["kind"] in {"purchase", "refund"}), Decimal(0)))
     return plan
 
 
@@ -228,6 +257,7 @@ def plan_balances(plans):
         if len(values) > 1:
             for plan, _ in observations:
                 plan["counts"]["ambiguous"] += 1
+                plan["balance_conflicts"].append([instant.isoformat(), scope])
                 plan["details"].append(dict(dataset="balance", status="ambiguous", label=f"{scope.title()} balance",
                                             reason=f"Conflicting account balances observed at {instant.isoformat()} UTC."))
             continue
@@ -240,36 +270,128 @@ def plan_balances(plans):
                                            captured_at=first["snapshot_evidence"]["captured_at"]))
 
 
-def plan_matches(card, plan, rewards, matched, has_rewards, touched_rewards):
-    txns = {t.id: t for t in reconciliation._transactions(card.id) if not t.match}
-    touched_txns = set()
+def plan_matches(card, plan, rewards, matched, touched_rewards, financial_order, reward_orders, financial_refs):
+    ledger = {t.id: t for t in reconciliation._transactions(card.id)}
+    txns = {key: t for key, t in ledger.items() if not t.match}
+    touched_txns = set(financial_order)
+    rules = None
     for op in plan["ops"]:
         fields, key = op["fields"], op["target"]
         if op["dataset"] == "rewards":
             touched_rewards.add(key)
         elif key < 0:
             txns[key] = CardTransaction(id=key, card_id=card.id, description=fields["description"], kind=fields["kind"],
+                                        issuer_category=fields["issuer_category"], merchant=fields["merchant"],
                                         transaction_date=date.fromisoformat(fields["transaction_date"]),
                                         post_date=date.fromisoformat(fields["post_date"]) if fields["post_date"] else None,
                                         original_amount=Decimal(fields["original_amount"]))
             touched_txns.add(key)
         elif key in txns:
             txn = txns[key]
-            txns[key] = CardTransaction(id=key, card_id=card.id, description=txn.description,
+            txns[key] = CardTransaction(id=key, card_id=card.id, description=txn.description, merchant=txn.merchant,
+                                        issuer_category=fields.get("issuer_category", txn.issuer_category),
+                                        source_type=fields.get("source_type", txn.source_type),
                                         transaction_date=txn.transaction_date, original_amount=fields.get("original_amount", txn.original_amount),
                                         kind=fields.get("kind", txn.kind), post_date=fields.get("post_date", txn.post_date))
             touched_txns.add(key)
-    observed = ([r for r in rewards.rows.values() if r.id not in matched] if has_rewards else
-                [r for r in reconciliation._observed_rewards(card.id) if not r.match])
+        if op["dataset"] == "financial" and key in txns:
+            rules = rules or CalculationRules.for_card(card)
+            txns[key].calculation = calculate(card, txns[key], rules=rules)
+    observed = [r for r in rewards.rows.values() if r.id not in matched]
     decisions = reconciliation._plan_matches(observed, txns.values(), Decimal(0), compare_rewards=False)
+    connect_matching.supplement(decisions, txns.values(), financial_order,
+                                [] if plan["counts"]["ambiguous"] or plan["counts"]["rejected"] else reward_orders,
+                                rewards, financial_refs)
+    tolerance = Decimal(str(current_app.config["PERKFOLIO_REWARD_TOLERANCE"]))
+    confirmed = {}
+    uncertain = set()
     for evidence, decision in decisions.items():
         if decision.transaction and (evidence.id in touched_rewards or decision.transaction.id in touched_txns):
+            confirmed[decision.transaction.id] = evidence
             plan["matches"].append([evidence.id, decision.transaction.id, decision.method])
-        elif decision.issue and decision.issue[0] in {"ambiguous_match", "potential_match"} and (
+            issue = reconciliation._comparison_issue(evidence, decision.transaction, tolerance)
+            if issue:
+                plan["details"].append(dict(dataset="earnings", status="review", date=str(evidence.activity_date),
+                    label=redact_airline_ticket(evidence.description), reason=issue[1], value=str(evidence.points), unit=card.product.program.unit))
+        elif decision.issue and decision.issue[0] in {"ambiguous_match", "potential_match", "missing_transaction"} and (
                 evidence.id in touched_rewards or any(c.transaction.id in touched_txns for c in decision.alternatives)):
-            plan["counts"]["ambiguous_matches"] += 1
-            plan["details"].append(dict(dataset="match", status="ambiguous", label=evidence.description,
+            uncertain.update(c.transaction.id for c in decision.alternatives)
+            plan["counts"]["unmatched_rewards" if decision.issue[0] == "missing_transaction" else "ambiguous_matches"] += 1
+            plan["details"].append(dict(dataset="match", status="ambiguous", label=redact_airline_ticket(evidence.description),
                                         reason=decision.issue[1]))
+
+    for t in txns.values():
+        if t.kind not in {"purchase", "refund"} or (t.calculation and t.calculation.total == 0):
+            continue
+        status = purchase_status(t, plan["coverage"]["rewards"])
+        if t.id in confirmed:
+            status = "issuer_pending" if confirmed[t.id].posting_status == "pending" else "issuer_matched"
+        elif t.id in uncertain:
+            status = "ambiguous_identity"
+        if t.id in touched_txns or status == "unexplained_purchase":
+            plan["purchase_statuses"][status] += 1
+        if status == "unexplained_purchase":
+            plan["details"].append(dict(dataset="coverage", status="review", label=redact_airline_ticket(t.description), date=str(t.transaction_date),
+                                        reason=LABELS[status]))
+    plan["counts"]["equivalent_group_matches"] = sum(method == "equivalent_group" for _, _, method in plan["matches"])
+    for key in financial_order:
+        if key not in txns and key > 0:
+            txn = ledger.get(key)
+            if txn and txn.match:
+                evidence = rewards.rows[txn.match.evidence_id]
+                status = "issuer_pending" if evidence.posting_status == "pending" else "issuer_matched"
+                plan["purchase_statuses"][status] += 1
+
+
+def balance_summary(cards, plans):
+    by_account = defaultdict(list)
+    for plan in plans:
+        by_account[plan["account_id"]].append(plan)
+    summaries = {}
+    for card in cards:
+        account = reward_accounts.account_for_card(card)
+        account_id = account.id
+        if account_id in summaries:
+            continue
+        group = by_account[account_id]
+        scopes = {}
+        for scope in ("available", "pending"):
+            latest = reward_accounts.latest_balance(account, scope=scope)
+            value = latest.balance if latest else None
+            as_of = latest.observed_on if latest else None
+            incoming = [p["snapshot_evidence"] for p in group if p["snapshot_evidence"]
+                        and p["snapshot_evidence"][scope + "_rewards"] is not None]
+            stamp = max((utc_stamp(item["captured_at"]) for item in incoming), default=None)
+            values = {Decimal(item[scope + "_rewards"]) for item in incoming if utc_stamp(item["captured_at"]) == stamp}
+            instant = timestamp(stamp).replace(tzinfo=None) if stamp else None
+            conflict = len(values) > 1 or bool(instant and any(
+                [instant.isoformat(), scope] in p["balance_conflicts"] for p in group))
+            after = value
+            if stamp and not conflict:
+                if not as_of or instant.date() > as_of or (instant.date() == as_of and latest and
+                        not latest.day_end and (not latest.observed_at or instant >= latest.observed_at)):
+                    after = next(iter(values))
+            scopes[scope] = dict(current=value, incoming=next(iter(values)) if len(values) == 1 else None,
+                                 projected=after, conflict=conflict)
+        summaries[account_id] = dict(account_id=account_id, program=account.program.name, unit=account.program.unit,
+                                     cards=[p["last_four"] for p in group], **scopes)
+    return summaries
+
+
+def program_projections(accounts):
+    by_program = defaultdict(list)
+    for account in accounts:
+        by_program[account["program"]].append(account)
+    totals = []
+    for name, group in sorted(by_program.items()):
+        if not any(a["available"]["incoming"] is not None or a["pending"]["incoming"] is not None for a in group):
+            continue
+        def amount(field):
+            amounts = [a["available"][field] for a in group]
+            return str(sum(amounts)) if None not in amounts else None
+        totals.append(dict(program=name, unit=group[0]["unit"], current=amount("current"),
+                           projected=amount("projected"), accounts=len(group)))
+    return totals
 
 
 def preview(batch, cards, mappings=None):
@@ -280,7 +402,11 @@ def preview(batch, cards, mappings=None):
         return resolved, [], None
     plans = [plan_card(src, card, method) for src, card, method, _ in resolved]
     plan_balances(plans)
-    return resolved, plans, digest([batch.id, batch.file_hash, data["digest"], plans])
+    summaries = balance_summary(cards, plans)
+    plans[0]["program_balances"] = program_projections(summaries.values())
+    for p in plans:
+        p["balance_summary"] = summaries[p["account_id"]]
+    return resolved, plans, digest([household_reset.generation(data["household_id"]), batch.id, batch.file_hash, data["digest"], plans])
 
 
 def apply_card(card, batch, plan, actor_id, tolerance):
@@ -330,7 +456,7 @@ def apply_card(card, batch, plan, actor_id, tolerance):
         else:
             reward = rewards.get(key) or db.session.get(ObservedReward, key)
             tracked = [field for field in f if field != "fingerprint"]
-            if key > 0:
+            if key > 0 and tracked:
                 db.session.add(RewardEvidenceDecision(evidence_id=key, actor_id=actor_id,
                     before={k: str(getattr(reward, k)) for k in tracked},
                     after={k: str(f[k]) for k in tracked}, notes=f"Connect import #{batch.id}"))
@@ -350,6 +476,13 @@ def apply_card(card, batch, plan, actor_id, tolerance):
         reconciliation.reconcile_matches(card, tolerance, assign=False)
         if cycles:
             reconciliation.refresh_cycles(card, cycles)
+    if plan["observations"] and (plan["coverage"]["rewards"]["verified"] or plan["counts"]["rewards"]):
+        desired = {}
+        for txn in reconciliation._transactions(card.id):
+            if (txn.kind in {"purchase", "refund"} and txn.calculation.total != 0 and not txn.match
+                    and purchase_status(txn, plan["coverage"]["rewards"]) == "unexplained_purchase"):
+                desired[f"coverage:txn:{txn.id}"] = ("unexplained", f"{txn.transaction_date} · {redact_airline_ticket(txn.description)} · Awaiting issuer evidence."[:255])
+        reconciliation._save_reviews(card.id, desired, "coverage:")
     # Unresolved import conflicts survive a later partial capture.
     existing_reviews = {r.reference: r for r in ReviewItem.query.filter(
         ReviewItem.card_id == card.id, ReviewItem.reference.startswith("connect:"))}
@@ -363,7 +496,8 @@ def apply_card(card, batch, plan, actor_id, tolerance):
                 existing_reviews[ref] = item
     refs = {k: rewards[v].id if v < 0 else v for k, v in plan["references"].items()}
     financial_refs = {k: transactions[v].id if v < 0 else v for k, v in plan["financial_references"].items()}
-    return dict(financial_references=financial_refs, observations=plan["observations"], coverage=plan["coverage"], summaries=plan["summaries"],
+    return dict(components={str(rewards[k].id if k < 0 else k): v for k, v in plan["components"].items()},
+                financial_references=financial_refs, observations=plan["observations"], coverage=plan["coverage"], summaries=plan["summaries"],
                 snapshot=plan["snapshot_evidence"], references=refs)
 
 
@@ -390,8 +524,8 @@ def _confirm(household_id, actor_id, batch_id, signature, acknowledge, tolerance
         raise InputError("Acknowledge the potential coverage gaps to confirm.")
     data = batch.preview
     now = utcnow()
-    receipt = dict(import_id=batch.id, imported_at=now.isoformat() + "Z", captured_at=data["source"]["captured_at"],
-                   schema_version=data["source"]["version"], cards=[])
+    receipt = dict(activity_generation=household_reset.generation(household_id), import_id=batch.id, imported_at=now.isoformat() + "Z", captured_at=data["source"]["captured_at"],
+                   schema_version=data["source"]["version"], program_balances=plans[0]["program_balances"], cards=[])
     by_id = {c.id: c for c in cards}
     for index, plan in enumerate(plans):
         card = by_id[plan["card_id"]]
@@ -407,8 +541,10 @@ def _confirm(household_id, actor_id, batch_id, signature, acknowledge, tolerance
         target.preview = dict(card_evidence=evidence, import_id=batch.id)
         receipt["cards"].append(dict(card_id=card.id, product=card.product.name, last_four=card.last_four, attribution=plan["attribution"], counts=dict(counts),
                                      datasets=plan["accepted_datasets"], observations=plan["observations"],
-                                     coverage=plan["coverage"], warnings=plan["warnings"], matches=len(plan["matches"]),
-                                     review=[d for d in plan["details"] if d["status"] in {"ambiguous", "rejected"}]))
+                                     coverage=plan["coverage"], overlap=plan["overlap"], net_spending=plan["net_spending"],
+                                     balances=json.loads(json.dumps(plan["balance_summary"], default=str)),
+                                     purchase_statuses=dict(plan["purchase_statuses"]), warnings=plan["warnings"], matches=len(plan["matches"]),
+                                     review=[d for d in plan["details"] if d["status"] in {"ambiguous", "rejected", "review"}]))
     batch.preview = dict(batch.preview, receipt=receipt, signature=signature)
     db.session.flush()
     return receipt

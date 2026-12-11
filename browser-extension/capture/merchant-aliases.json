@@ -1,0 +1,126 @@
+[
+  [
+    "^CHIPOTLE\\b",
+    "CHIPOTLE"
+  ],
+  [
+    "^DOMINOS\\b",
+    "DOMINOS"
+  ],
+  [
+    "^LOVES\\b",
+    "LOVES"
+  ],
+  [
+    "^COOPERS HAWK\\b",
+    "COOPERS HAWK"
+  ],
+  [
+    "^MCDONALDS\\b",
+    "MCDONALDS"
+  ],
+  [
+    "^WENDYS\\b",
+    "WENDYS"
+  ],
+  [
+    "^SHELL\\b",
+    "SHELL"
+  ],
+  [
+    "^DISNEY PLUS\\b",
+    "DISNEY PLUS"
+  ],
+  [
+    "^LYFT\\b",
+    "LYFT"
+  ],
+  [
+    "^COMCAST\\b|^XFINITY\\b",
+    "COMCAST"
+  ],
+  [
+    "^DUNKIN\\b",
+    "DUNKIN"
+  ],
+  [
+    "^TACO BELL\\b",
+    "TACO BELL"
+  ],
+  [
+    "^CULVERS\\b",
+    "CULVERS"
+  ],
+  [
+    "^SPEEDWAY\\b",
+    "SPEEDWAY"
+  ],
+  [
+    "^SUNOCO\\b",
+    "SUNOCO"
+  ],
+  [
+    "^(?:\\d+ )?GREAT CLIPS\\b",
+    "GREAT CLIPS"
+  ],
+  [
+    "^EXXON\\b",
+    "EXXON"
+  ],
+  [
+    "^CASEYS\\b",
+    "CASEYS"
+  ],
+  [
+    "^UBER EATS\\b",
+    "UBER EATS"
+  ],
+  [
+    "^LAZY DOG RESTAURANT\\b",
+    "LAZY DOG RESTAURANT"
+  ],
+  [
+    "^ANSWERS IN GENESIS\\b",
+    "ANSWERS IN GENESIS"
+  ],
+  [
+    "^(?:TST )?BANDANAS MARYLAND\\b",
+    "BANDANAS MARYLAND"
+  ],
+  [
+    "^(?:TST )?NAYA MONTVALE NORT\\b",
+    "NAYA MONTVALE NORT"
+  ],
+  [
+    "^(?:SQ )?PARKER SHAVED ICE\\b",
+    "PARKER SHAVED ICE"
+  ],
+  [
+    "^(?:SQ )?LEVY(?: AT| NORTHWESTERN|$| )",
+    "LEVY"
+  ],
+  [
+    "^(?:\\d+ )?HILL COUNTRY\\b",
+    "HILL COUNTRY"
+  ],
+  [
+    "^ELIS CHEESECK B(?:\\d+)?(?: |$)",
+    "ELIS CHEESECK B"
+  ],
+  [
+    "^(?:OPENAI )?CHATGPT(?: SUBSCR(?:IPTION)?)?$",
+    "CHATGPT"
+  ],
+  [
+    "^MURMANN DENTAL (?:HEALT|HEALTH)\\b",
+    "MURMANN DENTAL HEALTH"
+  ],
+  [
+    "^UNITED (?:AIRLINES|TICKET)$",
+    "UNITED AIRLINES"
+  ],
+  [
+    "^AMERICAN (?:AIRLINES|AIR|TICKET)$",
+    "AMERICAN AIRLINES"
+  ]
+]

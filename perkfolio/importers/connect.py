@@ -8,7 +8,7 @@ from uuid import UUID
 
 from jsonschema import Draft202012Validator, FormatChecker
 
-from ..validation import InputError, RATE, canonical_merchant, clean_text, decimal_input, fingerprint, iso_date
+from ..validation import InputError, RATE, canonical_merchant, clean_text, decimal_input, fingerprint, iso_date, normalize_merchant
 
 MAX_BYTES = 6 * 1024 * 1024
 SCHEMA = Path(__file__).resolve().parents[2] / "browser-extension/export/session.schema.json"
@@ -63,7 +63,7 @@ def financial_row(row):
     if row["post_date"] and iso_date(row["post_date"], "posting date") < day:
         raise InputError("Posting precedes the transaction date.")
     description = clean_text(row["description"], "Description", 255, airline_ticket=True)
-    merchant = canonical_merchant(description)
+    merchant = normalize_merchant(description)
     if not merchant or len(merchant) > 255:
         raise InputError("Missing or invalid merchant.")
     return dict(issuer_reference=fingerprint(row["issuer_transaction_id"]) if row.get("issuer_transaction_id") else None,
@@ -78,6 +78,8 @@ def reward_row(row):
     for field in ("description", "transaction_date", "amount", "total_rewards", "reward_unit", "earn_rate"):
         value, enriched = row[field], detail.get(field)
         if enriched is not None and value is not None and enriched != value:
+            if field == "description" and canonical_merchant(value) == canonical_merchant(enriched):
+                continue
             if field not in {"amount", "total_rewards", "earn_rate"} or decimal_input(
                     value, field, RATE) != decimal_input(enriched, field, RATE):
                 raise InputError("Reward list and detail fields conflict.")
@@ -96,7 +98,11 @@ def reward_row(row):
         if status not in {"unknown", issuer_status}:
             raise InputError("Reward posting statuses conflict.")
         status = issuer_status
-    return dict(values, kind=kind, status=status, reference=fingerprint(detail["order_reference"])
+    components = sorted((clean_text(c["label"], "Component", 100),
+                         clean_text(c.get("description"), "Component description", 1000, required=False, airline_ticket=True),
+                         str(decimal_input(c["rewards"], "Component rewards")) if c.get("rewards") is not None else "")
+                        for c in detail.get("components", []))
+    return dict(values, components=components, kind=kind, status=status, reference=fingerprint(detail["order_reference"])
                 if detail.get("order_reference") else None)
 
 
@@ -118,7 +124,8 @@ def dataset(data, name):
     normalized = []
     for index, row in enumerate(rows, 1):
         try:
-            normalized.append(financial_row(row) if name == "financial" else reward_row(row))
+            fields = financial_row(row) if name == "financial" else reward_row(row)
+            normalized.append(dict(fields, local_id=row["record_id"]))
         except InputError as error:
             normalized.append({"error": str(error), "row": index})
     metadata = {k: v for k, v in data.items() if k not in {"records", "page_type"}}
@@ -174,7 +181,7 @@ def parse_capture(raw):
         cards.append(dict(local_id=card["card_id"], identity=identity, sets=sets, snapshot=snapshot,
                           earnings_summary=summary(card.get("earnings_summary")),
                           redemption_summary=summary(card.get("redemption_summary")),
-                          proposals=len(card.get("proposed_matches", {}).get("matched", [])),
+                          proposals=card.get("proposed_matches", {}).get("matched", []),
                           unresolved=len(card.get("unresolved_enrichments", []))))
     if len({c["local_id"] for c in cards}) != len(cards):
         raise InputError("Duplicate capture card ID.")

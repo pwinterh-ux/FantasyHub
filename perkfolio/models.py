@@ -53,6 +53,15 @@ class Household(db.Model):
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
 
 
+class HouseholdActivityControl(db.Model):
+    """Only household administrators may start a new ledger generation."""
+    __tablename__ = "perkfolio_household_activity_controls"
+
+    household_id = db.Column(db.ForeignKey(Household.id, ondelete="CASCADE"), primary_key=True)
+    administrator_id = db.Column(db.ForeignKey("users.id", ondelete="SET NULL"))
+    generation = db.Column(db.Integer, nullable=False, default=0)
+
+
 class HouseholdUser(db.Model):
     __tablename__ = "perkfolio_household_users"
 
