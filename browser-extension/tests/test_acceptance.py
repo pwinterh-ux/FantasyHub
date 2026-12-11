@@ -250,7 +250,10 @@ def test_supplied_content_remains_inert(api, popup):
     assert "PRIVATE" not in json.dumps(card)
     manifest = json.loads((Path(__file__).resolve().parents[1] / "manifest.json").read_text())
     assert set(manifest["permissions"]) == {"storage", "activeTab", "scripting"}
-    assert not {"host_permissions", "background", "content_scripts", "externally_connectable"} & manifest.keys()
+    assert manifest["host_permissions"] == ["https://pwindynasty.pythonanywhere.com/*"]
+    assert all(url.startswith("https://pwindynasty.pythonanywhere.com/perkfolio/")
+               for script in manifest["content_scripts"] for url in script["matches"])
+    assert "externally_connectable" not in manifest
 
 
 def test_unattributed_detail_requires_confirmation(popup):

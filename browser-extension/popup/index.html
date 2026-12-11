@@ -10,13 +10,14 @@
   <body>
     <header>
       <img src="mark.svg" width="34" height="34" alt="" /><strong>perkfolio<span>.</span></strong
-      ><span class="product">Connect · 0.1.11</span>
+      ><span class="product">Connect · 0.2.0</span>
     </header>
     <nav aria-label="Workspace">
       <button id="captureTab" aria-pressed="true">Capture</button
       ><button id="reviewTab" aria-pressed="false">Session <span id="count">0</span></button>
     </nav>
     <main>
+      <p id="connection" class="intro"></p>
       <section id="intake">
         <h1>Capture rewards</h1>
         <div class="panel live">
@@ -58,6 +59,13 @@
       <section id="review" hidden>
         <h1>Capture session</h1>
         <p id="sessionInfo" class="intro"></p>
+        <section class="panel" id="connectionActions" hidden>
+          <button id="send" class="primary">Send to Perkfolio</button>
+          <button id="sync">Sync cards</button>
+          <button id="disconnect">Disconnect</button>
+          <label>Overlap (days)<input id="overlap" type="number" min="0" max="365" value="14"></label>
+          <p id="lastTransfer" class="small muted"></p>
+        </section>
         <div id="cardReview"></div>
         <details class="panel" id="inventoryPanel"><summary>Manage card inventory</summary><p class="small muted">Card mappings stay on this browser. New cards can be linked by their displayed last four digits.</p><div id="inventory"></div></details>
         <section class="panel" id="exportPanel">

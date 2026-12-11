@@ -6,6 +6,13 @@
   <div><h1>Imports &amp; review</h1>{% if household %}<p class="pf-subtitle">{{ household.name }}{% if owner %} · {{ owner.name }}{% endif %}</p>{% endif %}</div>
 </header>
 {{ household_switch(households, household, 'perkfolio.imports_review') }}
+{% if household %}
+<section class="pf-panel pf-detail-panel">
+  <h2>Perkfolio Connect</h2>
+  <button type="button" class="pf-button" id="start-connect" data-household="{{ household.id }}" disabled>Start Connect session</button>
+  <p id="connect-status" role="status">Install or enable Perkfolio Connect 0.2.0 to connect this household.</p>
+</section>
+{% endif %}
 {% if cards %}
 <section class="pf-panel pf-detail-panel" id="connect">
   <h2>Perkfolio Connect JSON</h2>
