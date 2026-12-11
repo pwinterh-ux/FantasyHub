@@ -57,7 +57,7 @@ def authorize():
         return login_manager.unauthorized()
     g.perkfolio_actor = int(current_user.get_id())
     if request.method == "POST":
-        limit = (MAX_CONNECT_BYTES if request.endpoint == "perkfolio.upload_connect" else MAX_CSV_BYTES) + 16 * 1024
+        limit = (MAX_CONNECT_BYTES if request.endpoint in {"perkfolio.upload_connect", "perkfolio.direct_preview"} else MAX_CSV_BYTES) + 16 * 1024
         request.max_content_length = min(limit, request.max_content_length or limit)
         protect_write(CSRF_KEY)
 

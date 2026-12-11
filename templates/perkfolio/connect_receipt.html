@@ -1,7 +1,7 @@
 {% extends "perkfolio/base.html" %}
 {% block pf_title %}Connect import receipt{% endblock %}
 {% block panel %}
-<header class="pf-top"><div><h1>Import confirmed</h1>
+<header class="pf-top"><div><h1 id="connect-confirmed">Import confirmed</h1>
 <p>{{ household.name }} · Import #{{ receipt.import_id }} · {{ receipt.imported_at }}</p></div></header>
 {% for card in receipt.cards %}<section class="pf-panel"><h2>{{ card.product }} · {{ card.last_four }}</h2>
 {% if 'net_spending' in card %}<p>{{ card.counts.get('financial_new', 0) }} new transactions · {{ card.net_spending|float|perkfolio_money }} net spending · {{ card.counts.get('financial_unchanged', 0) }} unchanged transactions</p>

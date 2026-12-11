@@ -1,15 +1,15 @@
 # Perkfolio Connect
 
-Perkfolio Connect 0.1.11 captures displayed Chase financial activity, Ultimate Rewards points, and Chase issuer-reported United MileagePlus miles into a local multi-card session. The toolbar popup lets you review each capture and confirm the card.
+Perkfolio Connect 0.2.0 captures displayed Chase financial activity, Ultimate Rewards points, and Chase issuer-reported United MileagePlus miles into a local multi-card session. The toolbar popup lets you review each capture and confirm the card.
 
 ## Install and capture from Chase
 
-1. Check out the PR branch `feature/perkfolio-connect-v01`. In Chrome 106+ or a compatible Edge version, open `chrome://extensions` or `edge://extensions`, enable **Developer mode**, select **Load unpacked**, and choose `browser-extension/`. Pin **Perkfolio Connect**.
+1. Use this PR checkout, or the reviewed `stage` checkout after merge. In Chrome 106+ or a compatible Edge version, open `chrome://extensions` or `edge://extensions`, enable **Developer mode**, select **Load unpacked**, and choose `browser-extension/`. Pin **Perkfolio Connect**.
 2. To upgrade, export any current session first. Update the files at the existing unpacked extension path and select **Reload**. Mappings saved to the extension's local storage stay with that browser profile and installation. A fresh installation starts with an empty card inventory.
-3. Sign in to Chase yourself and open the card's **Rewards Activity**, **See all transactions**, or regular card transaction activity. The supported hosts are `ultimaterewardspoints.chase.com`, `chaseloyalty.chase.com`, and `secure.chase.com`.
+3. Sign in to staging Perkfolio, select the household under **Imports & review**, and click **Start Connect session**. The popup identifies the connected household. Start again on another household to switch. Sign in to Chase yourself and open the card's **Rewards Activity**, **See all transactions**, or regular card transaction activity. The supported hosts are `ultimaterewardspoints.chase.com`, `chaseloyalty.chase.com`, and `secure.chase.com`.
 4. Open the toolbar popup on the active tab. Review the displayed card, datasets and coverage in **Current page**. Click **Capture** for a recognized card. For a valid page without a visible identity, choose the correct linked inventory card before capturing. Conflicting visible identities block capture. Use **Manage card inventory** to add or edit a mapping.
 5. Load additional rows yourself when more activity is needed. For rewards, check **All activity** and the end marker. For regular financial activity, the displayed count must match the rows, or Chase must show a valid end-of-activity marker. A complete result covers the selected issuer view. A partial read cannot replace a complete capture in the session.
-6. In **Session**, use **Entire session → Download JSON**. Choose an individual card for Perkfolio rewards clipboard text. Export before browser restart or extension reload because the capture session uses `chrome.storage.session`. Card mappings and lightweight capture history use `chrome.storage.local`.
+6. In **Session**, select **Send to Perkfolio**, review the preview, and confirm once. Closing the preview retains your capture. Send again to reopen it. Use **Sync cards** after household edits and **Disconnect** to return to standalone capture. For manual upload use **Entire session → Download JSON**. Choose an individual card for Perkfolio rewards clipboard text. Connected captures persist in local storage across restarts. Standalone captures use session storage and should be exported before restarting. Connecting keeps your standalone inventory separate.
 
 The popup can also read bundled synthetic samples, pasted text and user-selected files. Use **Capture diagnostics** for count and coverage information when a live view fails validation.
 
@@ -28,7 +28,7 @@ The popup can also read bundled synthetic samples, pasted text and user-selected
 | `core/` | Decimal-string arithmetic with scaled integers and capture-level validation. |
 | `export/` | Versioned JSON schema, rich export, legacy text projection and count-only diagnostic. |
 
-The manifest requests **activeTab**, **scripting** and **storage**. The toolbar action grants temporary access to the active tab. Opening the popup checks for supported regions. Preview reads those regions; saving repeats acquisition against the same tab and document and compares the evidence. Only the user's confirmed capture enters session storage. Private tab-context hints are omitted from exports. There are no persistent host grants, content scripts or background workers.
+The manifest requests **activeTab**, **scripting** and **storage**. The toolbar action grants temporary access to the active tab. Opening the popup checks for supported regions. Preview reads those regions; saving repeats acquisition against the same tab and document and compares the evidence. Only the user's confirmed capture enters session storage. Private tab-context hints are omitted from exports. The staging Perkfolio host has a persistent host grant. Its content script handles the Start button and receipt notification. The worker checks the sending origin and top frame. Chase capture continues to use the temporary toolbar grant.
 
 The collector uses rendered headings, labelled regions, balance tiles, lists, and open transaction dialogs. It builds detached fragments from selected text and structural tags. It excludes forms, input values, hidden content, links, scripts, private labelled fields and unrelated landmarks. The shared parser then processes the fragments. The extension performs no issuer network requests or financial actions. Keep financial downloads in the ignored `local-captures/` or `downloads/` directories or outside the checkout.
 
@@ -63,25 +63,15 @@ The existing parser limits a paste to 100 rows / 32,000 characters, two decimal 
 
 ## Run the tests
 
-From the repository root, use the application's Python environment. Set `CHROMIUM` to a compatible Chromium executable if it is outside PATH.
-
-```sh
-python -m pip install -r requirements.txt
-python -m pip install pytest playwright jsonschema
-python -m pytest -q browser-extension/tests
-python -m pytest -q tests/test_perkfolio*.py
-python -m pytest -q
-```
-
-The extension suite exercises rendered Chromium fixtures, simulated Chrome toolbar and storage APIs, JSON Schema Draft 2020-12 validation, and the existing Python rewards text importer. Issuer URLs in live tests are fulfilled locally with synthetic markup. On a browser that permits unpacked extensions, run `CONNECT_UNPACKED=1 python -m pytest -q browser-extension/tests/test_acceptance.py browser-extension/tests/test_inventory.py` for installed-extension storage and parser checks.
+Use the isolated checkout, browser setup, suite commands and acceptance checklist in the [v0.2.0 staging guide](../docs/perkfolio-connect-staging.md).
 
 ## Verify the native toolbar
 
 1. Run `python -m http.server 8765 --bind 127.0.0.1 --directory browser-extension/harness` from the repository root. Open `http://127.0.0.1:8765/ink.html`, invoke the pinned toolbar popup and capture the synthetic summary. Open **Ink activity**, capture the list and open a detail yourself before testing enrichment.
 2. On **United activity**, choose the card explicitly if the page omits its ending. Capture the partial list, manually select **See more transactions**, and capture the full list. Check that all 15 rows survive, including twelve similar purchases. Open **Payments** and confirm that capture is unavailable.
-3. Export JSON, close Chromium, reopen the same profile, and verify the saved inventory and previous capture history. Confirm that the capture session starts empty.
+3. Export JSON, close Chromium, reopen the same profile, and verify the saved inventory and previous capture history. Confirm that a connected capture survives and a standalone capture starts empty.
 4. In an authorized signed-in Chase browser, verify the native toolbar grant on both rewards hosts and verify personal and business financial activity, including wide and compact views. Check that missing identity requires manual selection and conflicts block capture.
 
 ## Known limits and future integration
 
-The current readers use rendered English top-frame layouts and open shadow roots. Closed components, embedded frames and issuer markup changes can leave fields unavailable. CSV remains useful for posted dates and historical backfills. The extension [backlog](docs/backlog.md) records unresolved layouts and matching work. The [integration architecture](../docs/perkfolio-connect-architecture.md) describes the future importer, card directory and synchronization checkpoints.
+The current readers use rendered English top-frame layouts and open shadow roots. Closed components, embedded frames and issuer markup changes can leave fields unavailable. CSV remains useful for posted dates and historical backfills. The extension [backlog](docs/backlog.md) records unresolved layouts and matching work. The [integration architecture](../docs/perkfolio-connect-architecture.md) describes the importer, directory and confirmation checkpoints.

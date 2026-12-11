@@ -1,15 +1,37 @@
 {
   "manifest_version": 3,
   "name": "Perkfolio Connect",
-  "description": "Capture and export displayed Chase card activity and rewards, locally.",
-  "version": "0.1.11",
+  "description": "Capture displayed Chase activity and review imports in Perkfolio.",
+  "version": "0.2.0",
   "minimum_chrome_version": "106",
-  "permissions": ["storage", "activeTab", "scripting"],
+  "permissions": [
+    "storage",
+    "activeTab",
+    "scripting"
+  ],
   "action": {
     "default_title": "Perkfolio Connect",
     "default_popup": "popup/index.html"
   },
   "content_security_policy": {
-    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
-  }
+    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self' https://pwindynasty.pythonanywhere.com; object-src 'none'; base-uri 'none'; form-action 'none'"
+  },
+  "host_permissions": [
+    "https://pwindynasty.pythonanywhere.com/*"
+  ],
+  "background": {
+    "service_worker": "connect/worker.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://pwindynasty.pythonanywhere.com/perkfolio/imports*",
+        "https://pwindynasty.pythonanywhere.com/perkfolio/households/*/connect/*"
+      ],
+      "js": [
+        "connect/page.js"
+      ]
+    }
+  ]
 }

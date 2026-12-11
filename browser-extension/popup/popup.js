@@ -1,3 +1,4 @@
+import {activeProfile, api, assertActive, guidance, read, refresh, stage} from "../connect/state.js";
 import {proposeMatches} from "../capture/matching.js";
 import { acquire, enabledSources, fixtures } from "../capture/adapters.js";
 import { activeRewards, unsupported } from "../capture/live.js";
@@ -6,6 +7,19 @@ import { capture, compatible, newSession, createCard } from "../capture/session.
 import { automaticTarget, combineCards, remember } from "../capture/registry.js";
 import { validate } from "../core/validate.js";
 import { diagnostic, report, rewardsText } from "../export/formats.js";
+
+const profileKey = await activeProfile();
+let profile = profileKey && await read(profileKey);
+const registryKey = profileKey ? profileKey + ":registry" : "cardRegistry";
+const sessionKey = profileKey ? profileKey + ":session" : "session";
+const sessionStorage = profileKey ? chrome.storage.local : chrome.storage.session;
+async function readSession() {
+  await assertActive(profileKey);
+  return (await sessionStorage.get(sessionKey))[sessionKey];
+}
+async function saveSession(value) {
+  await sessionStorage.set({[sessionKey]: value});
+}
 
 const $ = (id) => document.getElementById(id);
 const names = {
@@ -68,9 +82,9 @@ function action(id, event, fn) {
 async function change(fn) {
   // Coordinates concurrent popup/tab writers, including quota errors and stale card choices.
   await navigator.locks.request("perkfolio-session", async () => {
-    const { session: current } = await chrome.storage.session.get("session");
+    const current = await readSession();
     const updated = await fn(current ?? newSession());
-    await chrome.storage.session.set({ session: updated });
+    await saveSession(updated);
     session = updated;
   });
   render();
@@ -79,6 +93,7 @@ function label(card) {
   const c = card.card_identity;
   return (
     (registry.find(r => r.card_id === card.card_id)?.nickname || c.product_name || "Chase card") +
+    (c.household_member ? " · " + c.household_member : "") +
     " · " +
     (c.last_four ? "••" + c.last_four : "ending unknown") +
     (registry.filter(r => r.card_identity.last_four === c.last_four && r.card_identity.reward_program === c.reward_program).length > 1 ? " · " + card.card_id.slice(0,8) : "")
@@ -100,7 +115,7 @@ function cardChoice(input, i) {
   const select = node("select");
   select.id = "target" + i;
   select.add(new Option("Choose a card…", ""));
-  const candidates = (liveDraft ? combineCards(session, registry) : session.cards).filter((c) => compatible(c.card_identity, id) && (!input.datasets.financial_capture || c.card_identity.last_four || id.last_four));
+  const candidates = ((liveDraft || profile) ? combineCards(session, registry) : session.cards).filter((c) => compatible(c.card_identity, id) && (!input.datasets.financial_capture || c.card_identity.last_four || id.last_four));
   candidates.forEach((c) => select.add(new Option(label(c), c.card_id)));
   if(id.reward_program && (!input.datasets.financial_capture || id.last_four)) select.add(new Option("Create a separate session card", "new"));
   const unambiguous = !id.ambiguous && id.last_four && id.reward_program;
@@ -293,16 +308,24 @@ function renderPreview() {
   if (liveDraft) $("save").textContent = "Confirm card and save capture";
 }
 async function readRegistry() {
-  return (await chrome.storage.local.get("cardRegistry")).cardRegistry ?? [];
+  await assertActive(profileKey);
+  return (await read(registryKey)) ?? [];
 }
 async function saveRegistry(next) {
-  await chrome.storage.local.set({cardRegistry: next});
+  await chrome.storage.local.set({[registryKey]: next});
   registry = next;
 }
 function withRegistryCards(current, choices, known) {
   const next = structuredClone(current);
   for (const choice of choices) {
-    if (choice === 'new' || next.cards.some(c => c.card_id === choice)) continue;
+    if (choice === 'new') continue;
+    const existing = next.cards.find(c => c.card_id === choice);
+    if (existing) {
+      const linked = known.find(c => c.card_id === choice)?.card_identity;
+      if (!existing.card_identity.perkfolio_card_id && linked?.perkfolio_card_id &&
+          compatible(linked, existing.card_identity)) existing.card_identity = {...linked};
+      continue;
+    }
     const r = known.find(c => c.card_id === choice);
     if (!r) throw Error('The selected card no longer exists. Refresh detection.');
     next.cards.push({...createCard(r.card_identity), card_id:r.card_id});
@@ -407,7 +430,60 @@ function renderInventory(){
  }
  const add=node('button','Add card','secondary');add.onclick=async()=>{try{const name=prompt('Card name');if(!name?.trim())return;const last=prompt('Last four digits (leave blank to link later)','');if(last===null)return;if(last&&!/^\d{4}$/.test(last))throw Error('Enter four digits.');const miles=confirm('Is this a United MileagePlus card? Cancel for Ultimate Rewards.');const program=miles?'united_mileageplus':'ultimate_rewards';await apply(current=>[...current,{card_id:crypto.randomUUID(),card_identity:{issuer:'chase',product_name:null,last_four:last||null,reward_program:program,reward_unit:miles?'miles':'points'},nickname:name.trim().slice(0,80),perkfolio_card_id:null,history:{}}]);message('Inventory card added.');}catch(e){message(e.message,true);}};root.append(add);
 }
+function repairMapping(box, card) {
+  const identity = card.card_identity.perkfolio_card_id ? card.card_identity :
+    registry.find(c => c.card_id === card.card_id)?.card_identity || card.card_identity;
+  const mapped = profile.cards.find(c => c.id === identity.perkfolio_card_id);
+  if (mapped && compatible(mapped.identity, identity) &&
+      mapped.identity.household_member === identity.household_member) return;
+  const choices = profile.cards.filter(c => compatible(c.identity, identity));
+  if (!choices.length) {
+    box.append(node("p", "No compatible household card. Check the household inventory in Perkfolio, then sync cards.", "warn"));
+    return;
+  }
+  const select = node("select");
+  select.setAttribute("aria-label", "Map captured card to household card");
+  select.add(new Option("Choose household card…", ""));
+  for (const c of choices) select.add(new Option(
+    c.identity.product_name + " · " + c.identity.household_member + " · " + c.identity.last_four, c.id));
+  select.onchange = async () => {
+    if (!select.value) return;
+    try {
+      await change(async current => {
+        const known = await readRegistry();
+        const target = known.find(r => r.card_identity.perkfolio_card_id === Number(select.value));
+        const captured = current.cards.find(c => c.card_id === card.card_id);
+        if (!target || !captured || !compatible(target.card_identity, captured.card_identity))
+          throw Error("Card mapping changed. Sync cards and review the capture.");
+        if (current.cards.some(c => c !== captured && c.card_id === target.card_id))
+          throw Error("This household card already has a separate capture in this session.");
+        for (const tab of Object.keys(current.live_card_by_tab || {})) {
+          if (current.live_card_by_tab[tab] === captured.card_id) current.live_card_by_tab[tab] = target.card_id;
+        }
+        if (current.confirmed_card_id === captured.card_id) current.confirmed_card_id = target.card_id;
+        captured.card_id = target.card_id;
+        captured.card_identity = {...target.card_identity};
+        await saveRegistry(remember(known, current));
+        return current;
+      });
+      message("Household card mapping updated.");
+    } catch (error) {message(error.message, true);}
+  };
+  box.append(select);
+}
 function render() {
+  $("connection").textContent = profile ? "Staging · " + profile.name : "Disconnected · JSON export available";
+  $("connectionActions").hidden = !profile;
+  $("send").disabled = !session.cards.length;
+  if (profile) {
+    $("overlap").value = profile.overlap ?? 14;
+    $("lastTransfer").textContent = [
+      profile.pending?.length > 0 && "Awaiting import confirmation",
+      profile.submitted && "Last sent " + profile.submitted,
+      profile.exported && "Last JSON export " + profile.exported,
+      profile.confirmed && "Last confirmed " + profile.confirmed
+    ].filter(Boolean).join(" · ");
+  }
   $("count").textContent = session.cards.length;
   const all=combineCards(session,registry).sort((a,b)=>{const rank=c=>!session.cards.some(x=>x.card_id===c.card_id)?2:completion(c).every(x=>x[2])?1:0;return rank(a)-rank(b);});
   const complete=session.cards.filter(c=>completion(c).every(x=>x[2])).length;
@@ -416,10 +492,29 @@ function render() {
   $('sessionInfo').textContent=`${complete} of ${all.length} cards complete · ${financialTotal} transactions · ${total} reward records`;
   $('cardReview').replaceChildren(...all.map(c=>{
     const actual=session.cards.find(x=>x.card_id===c.card_id);
-    if(actual)return reviewCard(actual);
+    const hints = [];
+    if (profile) {
+      const stableId = c.card_identity.perkfolio_card_id ??
+        registry.find(r => r.card_id === c.card_id)?.card_identity.perkfolio_card_id;
+      const remote = profile.cards.find(r => r.id === stableId);
+      for (const [dataset, field] of [["financial","financial_capture"],["rewards","activity_capture"]]) {
+        const transfer = profile.transfers?.[c.card_id]?.[field];
+        if (transfer?.exported || transfer?.submitted) hints.push(node("p", [
+          pretty(dataset), transfer.exported && "Exported " + transfer.exported,
+          transfer.submitted && "Sent " + transfer.submitted].filter(Boolean).join(" · "), "small muted"));
+        hints.push(node("p", pretty(dataset) + " · " + guidance(remote?.checkpoints[dataset], actual?.[field], profile.overlap ?? 14), "small"));
+      }
+    }
+    if(actual) {
+      const box = reviewCard(actual);
+      if (profile) repairMapping(box, actual);
+      box.append(...hints);
+      return box;
+    }
     const box=node('article',null,'card');box.append(node('h3',label(c)),node('p',c.card_identity.last_four?'Not captured this session':'Card ending not yet linked','small muted'));
 
     const history=c.history?.activity_capture;if(history)box.append(node('p',`Previous activity: ${new Date(history.captured_at).toLocaleString()} · ${history.record_count} records · ${pretty(history.completeness)}`,'small muted'));const previous=node('details');previous.append(node('summary','Previous capture history'));for(const [k,v] of Object.entries(c.history??{}))previous.append(node('p',`${names[k]??k}: ${new Date(v.captured_at).toLocaleString()}`,'small muted'));if(Object.keys(c.history??{}).length)box.append(previous);
+    box.append(...hints);
     return box;
   }));
   renderInventory();
@@ -455,6 +550,16 @@ function download(text, name, type) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
+function transferHistory(current, cards, field, stamp) {
+  const transfers = structuredClone(current.transfers || {});
+  for (const card of cards) {
+    const history = transfers[card.card_id] ||= {};
+    for (const dataset of ["financial_capture", "activity_capture"]) {
+      if (card[dataset]) (history[dataset] ||= {})[field] = stamp;
+    }
+  }
+  return transfers;
+}
 async function output(format, copy) {
   const selected = $("scope").value;
   const value =
@@ -470,6 +575,11 @@ async function output(format, copy) {
         { json: ".capture.json", text: ".rewards.txt", diagnostic: ".diagnostic.json" }[format],
       format === "text" ? "text/plain" : "application/json",
     );
+  if (profile && format === "json") {
+    const stamp = new Date().toISOString();
+    const exportedCards = session.cards.filter(c => !selected || c.card_id === selected);
+    await editProfile(current => ({exported:stamp, transfers:transferHistory(current, exportedCards, "exported", stamp)}));
+  }
   message(copy ? "Copied to clipboard." : "Download started.");
 }
 $("sample").disabled = !enabledSources.fixture;
@@ -526,6 +636,19 @@ function renderLiveReady(p) {
     if(d.earnings_summary) item('Earnings',(d.earnings_summary.total_rewards??'Unknown')+' · '+d.earnings_summary.categories.length+' categories');
     if(d.redemption_summary) item('Redemptions',d.redemption_summary.total_rewards??'Unknown');
     if(d.detail) item('Transaction detail',d.detail.description??'Unknown');
+    if (profile && (d.activity_capture || d.financial_capture)) {
+      const hint = node("p", null, "small");
+      const select = card.querySelector("select");
+      const showGuidance = () => {
+        const target = pool.find(c => c.card_id === (choice || select?.value));
+        const remote = profile.cards.find(c => c.id === target?.card_identity.perkfolio_card_id);
+        const dataset = d.financial_capture ? "financial" : "rewards";
+        hint.textContent = guidance(remote?.checkpoints[dataset], d.financial_capture || d.activity_capture, profile.overlap ?? 14);
+      };
+      select?.addEventListener("change", showGuidance);
+      showGuidance();
+      card.append(hint);
+    }
     area.append(card);
   });
   if(!p.inputs.length) area.append(node('p',p.page_type==='rewards_home'?'Open See rewards activity in Chase. The homepage is not needed for capture.':'No usable rewards datasets recognized.',p.page_type==='rewards_home'?'muted':'warn'));
@@ -589,7 +712,7 @@ action('liveCapture','click',async()=>{
   $('liveCapture').disabled=true;
   try {
     await navigator.locks.request('perkfolio-session',async()=>{
-      const {session:current}=await chrome.storage.session.get('session');
+      const current = await readSession();
       if(!current||current.capture_session_id!==session.capture_session_id)throw Error('Session changed. Refresh detection.');
       const known=await readRegistry();
       const pool=combineCards(current,known);
@@ -602,7 +725,7 @@ action('liveCapture','click',async()=>{
         if(choices[i]!=='new'&&!pool.some(c=>c.card_id===choices[i]&&compatible(c.card_identity,input.identity)))throw Error('Card mapping changed. Refresh detection.');
       }
       const saved=await persistLive(current,fresh,choices,context,known);
-      await chrome.storage.session.set({session:saved});session=saved;
+      await saveSession(saved);session=saved;
     });
     render();renderLiveReady(p);message('Captured and saved. Continue to the next rewards page.');$('opportunities').prepend(node('p','✓ Capture saved to session','small good'));
   }finally{updateLiveButton();}
@@ -650,7 +773,13 @@ action("save", "click", async () => {
     const draft = liveDraft,
       ticket = revision;
     await change(async (current) => {
-      if (!draft) return capture(current, p, choices);
+      if (!draft) {
+        if (!profile) return capture(current, p, choices);
+        const known = await readRegistry();
+        const saved = capture(withRegistryCards(current, choices, known), p, choices);
+        await saveRegistry(remember(known, saved));
+        return saved;
+      }
       if (draft.sessionId !== current.capture_session_id)
         throw Error("Session changed. Preview the page again.");
       const result = await activeRewards("capture", draft);
@@ -687,13 +816,66 @@ for (const key of ["clear", "new"])
     tab(key === "clear");
     message(key === "clear" ? "Session cleared." : "New session started.");
   });
+async function editProfile(fields) {
+  await navigator.locks.request("perkfolio-session", async () => {
+    await assertActive(profileKey);
+    const current = await read(profileKey);
+    profile = {...current, ...(typeof fields === "function" ? fields(current) : fields)};
+    await chrome.storage.local.set({[profileKey]:profile});
+  });
+  render();
+}
+action("sync", "click", async () => {
+  await navigator.locks.request("perkfolio-session", async () => {
+    await assertActive(profileKey);
+    profile = await refresh(profile.origin, profile.id);
+    registry = await readRegistry();
+  });
+  render();
+  message("Household directory refreshed.");
+});
+action("overlap", "change", async () => {
+  const days = $("overlap").valueAsNumber;
+  if (!Number.isInteger(days) || days < 0 || days > 365) throw Error("Choose 0–365 days.");
+  await editProfile({overlap:days});
+});
+action("disconnect", "click", async () => {
+  await navigator.locks.request("perkfolio-session", async () => {
+    await assertActive(profileKey);
+    await chrome.storage.local.remove("connectedProfile");
+  });
+  location.reload();
+});
+action("send", "click", async () => {
+  $("send").disabled = true;
+  try {
+    const path = await navigator.locks.request("perkfolio-session", async () => {
+      const current = await readSession();
+      profile = await read(profileKey);
+      const {csrf} = await api(profile, "session");
+      const result = await api(profile, "preview", {method:"POST", headers:{
+        "Content-Type":"application/json", "X-CSRF-Token":csrf,
+        "X-Connect-Generation":String(profile.generation)
+      }, body:JSON.stringify(report(current))});
+      const prefix = "/perkfolio/households/" + profile.id + "/connect/";
+      if (!result.preview?.startsWith(prefix) || !/^\d+$/.test(result.preview.slice(prefix.length)))
+        throw Error("Perkfolio returned an invalid preview destination.");
+      const submitted = new Date().toISOString();
+      profile = {...profile, pending:[...new Set([...(profile.pending || []), result.preview])], submitted,
+        transfers:transferHistory(profile, current.cards, "submitted", submitted)};
+      await chrome.storage.local.set({[profileKey]:profile});
+      return result.preview;
+    });
+    await chrome.tabs.create({url:stage + path});
+  } finally {render();}
+});
 registry = await readRegistry();
 await change((s) => s);
 await detectPage();
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && changes.cardRegistry?.newValue) { registry=changes.cardRegistry.newValue;render(); }
-  if (area === "session" && changes.session?.newValue) {
-    session = changes.session.newValue;
-    render();
-  }
+  if (area === "local" && changes.connectedProfile) {location.reload(); return;}
+  if (area === "local" && changes[registryKey]) registry = changes[registryKey].newValue || [];
+  if (profileKey && area === "local" && changes[profileKey]) profile = changes[profileKey].newValue;
+  if (area === (profileKey ? "local" : "session") && changes[sessionKey]?.newValue) session = changes[sessionKey].newValue;
+  render();
 });

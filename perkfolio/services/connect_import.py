@@ -517,7 +517,7 @@ def _confirm(household_id, actor_id, batch_id, signature, acknowledge, tolerance
     cards = HouseholdCard.query.filter_by(household_id=household_id).order_by(HouseholdCard.id).with_for_update().all()
     if not db.session.get(HouseholdUser, (household_id, actor_id)):
         raise InputError("Household membership changed.")
-    _, plans, current = preview(batch, cards)
+    resolved, plans, current = preview(batch, cards)
     if not plans or current != signature:
         raise StalePreview("The import changed. Review the refreshed preview before confirming.")
     if any(p["warnings"] for p in plans) and not acknowledge:
@@ -539,7 +539,7 @@ def _confirm(household_id, actor_id, batch_id, signature, acknowledge, tolerance
         db.session.flush()
         evidence = apply_card(card, target, plan, actor_id, tolerance)
         target.preview = dict(card_evidence=evidence, import_id=batch.id)
-        receipt["cards"].append(dict(card_id=card.id, product=card.product.name, last_four=card.last_four, attribution=plan["attribution"], counts=dict(counts),
+        receipt["cards"].append(dict(card_id=card.id, local_id=resolved[index][0]["local_id"], product=card.product.name, last_four=card.last_four, attribution=plan["attribution"], counts=dict(counts),
                                      datasets=plan["accepted_datasets"], observations=plan["observations"],
                                      coverage=plan["coverage"], overlap=plan["overlap"], net_spending=plan["net_spending"],
                                      balances=json.loads(json.dumps(plan["balance_summary"], default=str)),

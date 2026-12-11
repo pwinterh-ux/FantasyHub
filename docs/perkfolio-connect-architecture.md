@@ -4,7 +4,7 @@ Perkfolio is the permanent system of record. An extension capture is a time-stam
 
 ## Shared import service
 
-The Imports & review page accepts Chase Connect 1.1 sessions and 1.0 rewards captures. The Flask routes handle multipart upload, CSRF, form choices and receipt rendering. The service in `perkfolio/services/connect_import.py` takes the authenticated actor and household, creates the preview, plans each card and owns the confirmation transaction. A future authenticated transport can use the same service.
+The Imports & review page accepts Chase Connect 1.1 sessions and 1.0 rewards captures. The Flask routes handle multipart upload, CSRF, form choices and receipt rendering. The service in `perkfolio/services/connect_import.py` takes the authenticated actor and household, creates the preview, plans each card and owns the confirmation transaction. Direct submissions call the same preview service under the household lock.
 
 The JSON adapter validates the versioned extension schema and normalizes only the fields used by Perkfolio. The source-local card and row UUIDs have no ledger identity. An optional `card_identity.perkfolio_card_id` is checked against household membership and supplied issuer, program, unit, product, member and ending. Manual choice is limited to compatible household cards.
 
@@ -19,29 +19,16 @@ Confirmed imports retain one batch per card. The first carries the session recei
 
 ## Read-only card directory
 
-A future authenticated Perkfolio endpoint will return only the household card metadata needed for attribution. Include the stable Perkfolio card ID, issuer, product, masked ending, household member, and rewards program. Keep the stable Perkfolio ID separate from the extension's local card ID.
+The staging extension reads `/perkfolio/api/households/<id>/connect/directory` after a trusted click on **Start Connect session**, or **Sync cards** in the popup. The endpoint checks membership and returns masked card identities, names, stable IDs, activity generation and compact checkpoints derived from confirmed Connect receipts. The card model has an opening date and no closure field. Listed cards are active once their opening date is reached.
 
-Cache the directory in `chrome.storage.local` and retain existing local mappings through upgrades. Refresh is user-initiated. Capture can use the cached directory without requesting a refresh. Conflicting mappings require explicit resolution.
+The browser supplies the existing Flask login cookie. The sender must be the extension's own top-frame script on the exact staging origin. No transferable connection token or permanent credential is issued. The extension obtains the existing session CSRF value from the household-scoped session endpoint immediately before posting JSON. It keeps the value in memory for that request. No extension messaging interface is exposed to the page.
 
-## Capture and import checkpoints
+## Captures, previews and confirmation
 
-Track these fields separately for each card's financial activity and rewards activity.
+Connected state is keyed by origin and household ID. Normal capture reads cached data locally. The disconnect action deselects the profile and preserves its captures for reconnection. Legacy standalone inventory stays separate. The registry retains a local UUID for each stable server card ID. Connected sessions, capture dates, record counts, export and submission times persist across restarts.
 
-| Field | When it advances |
-| --- | --- |
-| Last capture timestamp | After local capture succeeds |
-| Oldest and newest observed transaction dates | From the captured dataset and its observed coverage |
-| Last export timestamp | After a successful export |
-| Last confirmed import timestamp and coverage checkpoint | After the backend confirms the corresponding import |
+The preview endpoint validates CSRF, membership, generation and the existing schema. A household lock serializes duplicate checks and preview creation. The same actor sending identical bytes reopens the same live preview or confirmed import. An expired draft can be replaced. The extension constructs the destination from a checked household-relative preview path. Confirmation remains the existing form action.
 
-Exporting JSON never advances the confirmed import checkpoint. A future direct import response can return confirmed checkpoints for the affected card and dataset. Manual upload should eventually return the same confirmation to the extension through a lightweight handoff. The server owns authoritative coverage assessment. Local checkpoints guide what a user captures next.
+A receipt-page notification triggers one authenticated GET for the pending import's compact receipt. The extension checks household, import ID and generation. It advances only accepted dataset checkpoints. A rejected or ambiguous row holds that dataset's date checkpoint until a clean capture is confirmed. Coverage and outstanding gaps come from the backend. The recommended overlap defaults to 14 days and is adjustable per connected household. Capture, export and submission each leave confirmed dates intact. A changed reset generation replaces prior checkpoints on refresh.
 
-Version 0.1.11 stores card mappings and capture history locally. Manual confirmation now produces the server receipt. The directory endpoint, direct API submission and extension checkpoint handoff remain future work.
-
-## Household sessions and resets in the next release
-
-**Start Connect session** will return the authenticated household's card directory, activity generation and confirmed financial/rewards checkpoints. The extension will persist them in `chrome.storage.local`, keyed by household, stable card ID and dataset. At session start or manual refresh, a changed generation invalidates every cached checkpoint for that household and restores the full initial capture checklist. Card mappings can survive the reset. Capture and export times remain informational. Only a successful confirmation receipt for the current generation advances the confirmed checkpoint.
-
-The owner will sign in to the issuer normally, navigate to each financial and rewards screen, capture each displayed page once, and review the per-card completion checklist. **Send to Perkfolio** will use the existing preview service and open its household review URL. One confirmation will commit the reconciled ledger and return that receipt. The design needs no issuer credentials, private issuer API or automated navigation.
-
-The current release serializes Connect confirmation and reset on the household before taking card locks. CSV and rewards paste confirmations already serialize on each card. The additive household activity control stores reset authority and a generation independent of deletable batches. The generation participates in Connect signatures, signed CSV preview payloads and rewards paste confirmations, including previews whose ledger would otherwise still appear empty.
+See the [staging release guide](perkfolio-connect-staging.md) for installation, isolated tests, deployment and acceptance.
